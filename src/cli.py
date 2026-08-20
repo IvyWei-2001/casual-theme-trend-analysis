@@ -13,6 +13,11 @@ from pydantic import ValidationError
 
 from .analysis.errors import AggregationError
 from .config import DEFAULT_DATABASE_PATH, DEFAULT_EXPORT_DIRECTORY, AppConfig, load_config
+from .feishu.business_schema import (
+    build_feishu_v2_schema_plan,
+    format_feishu_v2_schema_plan_only,
+    validate_feishu_v2_schema_plan,
+)
 from .feishu.errors import (
     FeishuConfigurationError,
     FeishuError,
@@ -335,6 +340,15 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="create missing fields after a complete live compatibility check",
     )
+    v2_plan_parser = subparsers.add_parser(
+        "plan-feishu-v2",
+        help="print the credential-free FEISHU-004 V2 schema plan",
+    )
+    v2_plan_parser.add_argument(
+        "--plan-only",
+        action="store_true",
+        help="build the pure local schema plan without configuration or side effects",
+    )
     sync_parser = subparsers.add_parser(
         "sync-feishu-trends",
         help="plan or explicitly synchronize stored monthly trend scores to Feishu",
@@ -357,6 +371,23 @@ def main(argv: Sequence[str] | None = None) -> int:
     """Run the requested local command and return a categorized exit code."""
 
     args = build_parser().parse_args(argv)
+    if args.command == "plan-feishu-v2":
+        if not args.plan_only:
+            _print_error(
+                "live FEISHU-004 V2 operations are not implemented in Phase B; use --plan-only"
+            )
+            return 2
+        try:
+            v2_schema_plan = build_feishu_v2_schema_plan()
+            validate_feishu_v2_schema_plan(v2_schema_plan)
+            print(format_feishu_v2_schema_plan_only(v2_schema_plan))
+        except FeishuError:
+            _print_error("FEISHU-004 V2 schema plan is invalid")
+            return 2
+        except Exception:
+            _print_error("FEISHU-004 V2 schema planning failed")
+            return 4
+        return 0
     if args.command == "derive-monetization" and args.plan_only:
         try:
             monetization_plan = derive_monetization(

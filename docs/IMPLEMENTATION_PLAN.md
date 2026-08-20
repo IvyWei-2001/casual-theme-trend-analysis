@@ -129,18 +129,33 @@ decision Parquet. Business-facing metric wording for this issue is
 field. DECISION-001 is now marked completed and real-environment accepted at
 the recorded project boundary.
 
-### 8. FEISHU-004 - business tables, role views, and dashboards (current issue; Phase A)
+### 8. FEISHU-004 - business tables, role views, and dashboards (completed Phase A; current Phase B)
 
-Phase A freezes the `FEISHU004_V1` business-delivery contract in
+Phase A is accepted and complete: it freezes the `FEISHU004_V1` business-
+delivery contract in
 [`FEISHU_V2.md`](FEISHU_V2.md) and a pure immutable registry. It defines five
 business tables, four dashboard contracts, five role views, one monthly
 notification-card contract, future multi-table configuration names, and an
 API-support matrix. DuckDB remains the source of truth; Feishu remains a
-presentation and collaboration surface. No live Feishu operation is
-implemented by Phase A: no authentication, provisioning, inspection,
-synchronization, messaging, view/dashboard creation, or HTTP request is in
-scope. The supplied daily-newgames-fetcher is a reference implementation for
-delivery patterns only.
+presentation and collaboration surface.
+
+Phase B adds only the typed V2 runtime configuration boundary and pure schema
+planning.  It reuses the shared Feishu credentials, requires all five table
+IDs only for a future config-aware live/dry-run operation, preserves the
+frozen role-key and batch-size contracts, and reports the existing primary
+Text binding separately from 186 non-primary fields across the five tables.
+`python -m src plan-feishu-v2 --plan-only` validates the Phase A registry and
+prints deterministic sanitized aggregates, canonical table keys, and deferred
+capability codes without configuration, credentials, network, DuckDB,
+Parquet, or file access.  The logical `technical_key` is never a non-primary
+create field, and live field name/ID discovery remains a later field-list
+preflight.
+
+Live V2 authentication, synchronization, messaging, role-view or dashboard
+creation, option colors, interactive cards, record deletion, stale-record
+deletion, and automation remain unimplemented.  The supplied
+daily-newgames-fetcher remains a reference implementation for delivery
+patterns only.  AUTOMATION-001 remains intentionally paused.
 
 ### 9. AUTOMATION-001 - monthly automated execution after V2 acceptance
 

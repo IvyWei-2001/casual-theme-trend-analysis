@@ -11,6 +11,16 @@
   daily-newgames-fetcher is a reference implementation for delivery patterns
   only. DECISION-001 is marked completed and real-environment accepted, and
   AUTOMATION-001 remains paused.
+- Completed FEISHU-004 Phase A acceptance and added Phase B's typed V2 runtime
+  configuration boundary and pure immutable five-table schema plan.  The plan
+  preserves one existing primary Text binding per table, excludes logical
+  `technical_key` from non-primary creation metadata, maps all 186 non-primary
+  fields through the verified FEISHU-002 types and formatters, and reports
+  deterministic sanitized aggregates with zero unsupported schema fields.
+  `python -m src plan-feishu-v2 --plan-only` does not load configuration or
+  credentials and performs no network, DuckDB, Parquet, or file operation.
+  Views, dashboards, option colors, cards, synchronization, deletion, and
+  automation remain unimplemented or deferred; AUTOMATION-001 remains paused.
 - DECISION-001 trailing dimension and representative evidence now accepts
   structurally valid pre-target rows for historical-only themes without
   expanding the target decision population. Target-month orphan themes,

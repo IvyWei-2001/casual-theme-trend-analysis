@@ -2,7 +2,8 @@
 
 Contract version: `FEISHU004_V1`
 
-Status: Phase A contract freeze only.  This document and
+Status: Phase A contract freeze accepted and complete; Phase B adds only the
+typed runtime configuration boundary and a pure schema plan.  This document and
 `src/feishu/business_contract.py` are the authoritative delivery contract.
 The registry is immutable and deterministic; it does not build Feishu request
 payloads.
@@ -44,12 +45,17 @@ metadata, access DuckDB or Parquet, or make any HTTP request.
 
 ## 2. Common table contract
 
-Every business table has one immutable primary technical-key field.  The key
-is derived from the complete accepted typed identity for that table and is
-reserved for a later delivery adapter.  Phase A does not calculate, print, or
-send Feishu payloads.  The registry rejects duplicate field names, duplicate
-display orders, missing source definitions, missing `NULL` semantics, and
-source tables outside its explicit accepted set.
+Every target business table must already have exactly one primary Text field,
+created by Feishu.  The Phase A logical field `technical_key` binds that
+existing primary field; it is not a normal non-primary field.  The live field
+name and field ID are discovered only by a later field-list preflight and are
+never hard-coded by FEISHU-004.  Phase B reports one required existing-primary
+binding per table and excludes `technical_key` from every non-primary create
+set.  The primary field is never renamed, updated, deleted, or created by this
+issue; a future preflight fails before any write when the primary is missing or
+duplicated.  The registry rejects duplicate field names, duplicate display orders,
+missing source definitions, missing `NULL` semantics, and source tables outside
+its explicit accepted set.
 
 For every field, the registry records the Feishu logical type, source typed
 table, exact stored typed field or explicit presentation-only derivation,
@@ -360,8 +366,11 @@ a secret app token.
 
 ## 7. Future multi-table configuration contract
 
-Phase A documents these future names but does not add them to `AppConfig` and
-does not read their values:
+Phase B adds typed optional `AppConfig` fields for these names and a dedicated
+config-aware builder for future live/dry-run delivery operations.  General
+bootstrap remains valid with all V2 values absent.  The credential-free
+`plan-feishu-v2 --plan-only` path does not instantiate `AppConfig`, read `.env`,
+YAML, environment values, credentials, identifiers, URLs, or chat IDs.
 
 | Configuration key | Purpose | Classification |
 | --- | --- | --- |
@@ -376,7 +385,14 @@ does not read their values:
 | `APP_FEISHU_V2_WRITE_BATCH_SIZE` | Operational record-write batch size | non-secret configuration; default `100` |
 
 Existing shared Feishu credentials and the existing Bitable app token remain
-the credential boundary.  They are not duplicated or replaced by Phase A.
+the credential boundary.  They are reused and not duplicated or replaced by
+Phase B.  Table IDs are required only by the config-aware builder, are
+`tbl`-prefixed, and are absent from representations and diagnostics.  Role
+views accept only an exact JSON object with the five frozen role keys and
+`vew`-prefixed supplied values.  Chat IDs are optional comma-separated values
+that are trimmed, de-duplicated only by rejection, and kept in first-seen
+order.  Presentation URLs are optional absolute `https` URLs without userinfo
+or the configured Bitable token.
 Secrets, sensitive identifiers, and URLs are never printed in logs.  The
 operational default `100` is a project batch size; it is not claimed to be a
 Feishu API maximum.
@@ -410,12 +426,28 @@ assumptions, direct Sensor Tower-to-Feishu synchronization, application-ID
 cache files, keyword classification, ghost-application filtering, automatic
 option mutation in the main workflow, scheduling, and local JSON persistence.
 
-FEISHU-004 Phase A freezes the V2 business-delivery contract and pure immutable
-registry only.  It does not implement live authentication, field provisioning
-or updates, record inspection or synchronization, group-message sending,
-views, dashboards, option colors, CLI commands, runtime configuration fields,
-workflow automation, storage changes, or any HTTP request.  Existing
-FEISHU-001 through FEISHU-003 behavior is unchanged.
+FEISHU-004 Phase A is accepted and complete: it freezes the V2
+business-delivery contract and pure immutable registry.  Phase B adds the
+immutable `FeishuV2TableTargets`, `FeishuV2RoleViewTargets`, and
+`FeishuV2DeliveryConfig` models plus the pure
+`build_feishu_v2_schema_plan()` / `validate_feishu_v2_schema_plan()` boundary.
+The plan is deterministic metadata only: it reports 191 logical fields, 5
+required existing-primary Text bindings, 186 non-primary fields, 186 supported
+non-primary fields, and zero unsupported schema fields across the five tables.
+It has no request payloads, records, IDs, tokens, URLs, timestamps, or file,
+database, network, credential, or configuration access.  The only Phase B CLI
+operation is `python -m src plan-feishu-v2 --plan-only`; without the flag, live
+V2 operations fail with a sanitized not-implemented message.
+
+Role views and dashboards remain manual/deferred.  Field-option colors,
+multi-select values, hyperlinks, interactive cards, record deletion, stale
+record deletion, synchronization, and automation remain unimplemented with
+stable deferred capability codes.  No live Feishu request occurs in Phase B;
+existing FEISHU-001 through FEISHU-003 behavior and this contract remain
+unchanged.  The stable Phase B capability codes are `role_views`, `dashboards`,
+`interactive_cards`, `field_option_colors`, `multi_select_values`,
+`hyperlink_values`, `record_deletion`, and `stale_record_deletion`.
+AUTOMATION-001 remains paused.
 
 ## 10. FEISHU-004 Phase A acceptance-correction freeze
 

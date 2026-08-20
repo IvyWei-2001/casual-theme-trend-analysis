@@ -1,7 +1,7 @@
 # Current System
 
 This document records the audited state of the repository as of
-FEISHU-004 Phase A.
+FEISHU-004 Phase B.
 It distinguishes implemented and accepted technical behavior from the
 future V2 decision product. The descriptions below are based on the current
 merged implementation, not the original scaffold roadmap.
@@ -47,6 +47,9 @@ current MVP boundary:
   technical `theme_trend_scores` schema and interpreted as 6M Momentum;
 - Feishu schema provisioning with a preserved primary field and deterministic
   compatibility checks;
+- the FEISHU-004 Phase B typed V2 configuration boundary and pure deterministic
+  five-table schema plan;
+- the credential-free `plan-feishu-v2 --plan-only` command;
 - read-only Feishu field and record inspection;
 - idempotent DuckDB-to-Feishu trend synchronization with update-before-create
   batches, stale and duplicate protection, unmanaged-record preservation, and
@@ -207,23 +210,34 @@ temporary DuckDB, and temporary Parquet only. DECISION-001 is marked completed
 and real-environment accepted at the recorded project boundary. FEISHU-004 and
 AUTOMATION-001 remain later delivery work.
 
-## FEISHU-004 Phase A delivery-contract status
+## FEISHU-004 Phase A accepted; Phase B local planning status
 
-FEISHU-004 Phase A freezes contract version `FEISHU004_V1` in
+FEISHU-004 Phase A is accepted and complete.  It freezes contract version
+`FEISHU004_V1` in
 [`FEISHU_V2.md`](FEISHU_V2.md) and `src/feishu/business_contract.py`. The
 registry covers the five canonical business tables, four manual/deferred
 dashboard contracts, five role-view contracts, one reference-only monthly
 notification card, future multi-table configuration names, and the verified
 versus deferred API-support matrix.
 
-Phase A freezes the delivery contract only. No live Feishu operation is
-implemented: there is no authentication, field provisioning or update, record
-inspection or synchronization, group-message sending, view/dashboard
-creation, option-color update, CLI command, runtime AppConfig field, workflow,
-HTTP request, DuckDB access, or Parquet access. DuckDB remains the source of
-truth, and Feishu remains a presentation and collaboration surface. The
-supplied daily-newgames-fetcher is a reference implementation for delivery
-patterns only. AUTOMATION-001 remains paused.
+Phase B adds immutable typed models for the five table targets, optional role
+view targets, and the complete config-aware delivery settings while reusing
+the existing shared Feishu credentials and Bitable app token.  General
+bootstrap remains usable without V2 settings.  Its pure schema planner is
+derived only from the Phase A registry and reports 191 logical fields, 186
+non-primary fields, 186 supported non-primary fields, zero unsupported schema
+fields, and one required existing primary Text binding per table.  The logical
+`technical_key` is excluded from non-primary creation metadata; the live
+primary name and ID are discovered only by a later field-list preflight.
+
+`python -m src plan-feishu-v2 --plan-only` is the only Phase B command.  It is
+credential-free, deterministic, and has no configuration, `.env`/YAML,
+network, DuckDB, Parquet, or file-write access.  It prints only sanitized
+aggregates, canonical table keys, and deferred capability codes.  Live V2
+authentication, table synchronization, views, dashboards, option colors,
+interactive cards, record or stale-record deletion, and automation remain
+unimplemented.  The no-flag command fails with a sanitized not-implemented
+message.  AUTOMATION-001 remains paused.
 
 ## Confirmed metric terminology
 
@@ -243,7 +257,7 @@ backtesting.
 The following V2 capabilities are not yet implemented as live operations:
 
 - FEISHU-004 live Feishu projection, table synchronization, role views, and
-  dashboards (the Phase A contract is frozen; setup remains manual/deferred);
+  dashboards (the Phase A contract is accepted; setup remains manual/deferred);
 - the monthly notification-card implementation;
 - automation.
 

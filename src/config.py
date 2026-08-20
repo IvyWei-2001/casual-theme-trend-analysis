@@ -12,9 +12,10 @@ from typing import Annotated, Any, Final
 
 import yaml  # type: ignore[import-untyped]
 from dotenv import dotenv_values
-from pydantic import SecretStr, field_validator, model_validator
+from pydantic import Field, SecretStr, field_serializer, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
+from .feishu.config import FEISHU_V2_WRITE_BATCH_SIZE_DEFAULT, FeishuV2DeliveryConfig
 from .feishu.errors import FeishuConfigurationError
 from .feishu.models import (
     DEFAULT_FEISHU_API_BASE_URL,
@@ -105,6 +106,15 @@ _ENVIRONMENT_VARIABLES: Final[dict[str, str]] = {
     "APP_FEISHU_BITABLE_TABLE_ID": "feishu_bitable_table_id",
     "APP_FEISHU_BITABLE_VIEW_ID": "feishu_bitable_view_id",
     "APP_FEISHU_TIMEOUT_SECONDS": "feishu_timeout_seconds",
+    "APP_FEISHU_V2_DECISION_TABLE_ID": "feishu_v2_decision_table_id",
+    "APP_FEISHU_V2_MONTHLY_HISTORY_TABLE_ID": "feishu_v2_monthly_history_table_id",
+    "APP_FEISHU_V2_SUBGENRE_FIT_TABLE_ID": "feishu_v2_subgenre_fit_table_id",
+    "APP_FEISHU_V2_REPRESENTATIVE_GAME_TABLE_ID": ("feishu_v2_representative_game_table_id"),
+    "APP_FEISHU_V2_METRIC_DATA_QUALITY_TABLE_ID": ("feishu_v2_metric_data_quality_table_id"),
+    "APP_FEISHU_V2_ROLE_VIEW_IDS": "feishu_v2_role_view_ids",
+    "APP_FEISHU_V2_PRESENTATION_URL": "feishu_v2_presentation_url",
+    "APP_FEISHU_V2_CHAT_IDS": "feishu_v2_chat_ids",
+    "APP_FEISHU_V2_WRITE_BATCH_SIZE": "feishu_v2_write_batch_size",
 }
 
 
@@ -168,6 +178,18 @@ class AppConfig(BaseSettings):
     feishu_bitable_table_id: str | None = None
     feishu_bitable_view_id: str | None = None
     feishu_timeout_seconds: float = DEFAULT_FEISHU_TIMEOUT_SECONDS
+    feishu_v2_decision_table_id: str | None = Field(default=None, repr=False)
+    feishu_v2_monthly_history_table_id: str | None = Field(default=None, repr=False)
+    feishu_v2_subgenre_fit_table_id: str | None = Field(default=None, repr=False)
+    feishu_v2_representative_game_table_id: str | None = Field(default=None, repr=False)
+    feishu_v2_metric_data_quality_table_id: str | None = Field(default=None, repr=False)
+    feishu_v2_role_view_ids: str | None = Field(default=None, repr=False)
+    feishu_v2_presentation_url: str | None = Field(default=None, repr=False)
+    feishu_v2_chat_ids: str | None = Field(default=None, repr=False)
+    feishu_v2_write_batch_size: int = Field(
+        default=FEISHU_V2_WRITE_BATCH_SIZE_DEFAULT,
+        repr=False,
+    )
 
     @field_validator("export_directory", mode="before")
     @classmethod
@@ -279,6 +301,19 @@ class AppConfig(BaseSettings):
             raise ValueError("Feishu Bitable view_id must begin with vew")
         return self
 
+    @field_serializer(
+        "feishu_v2_decision_table_id",
+        "feishu_v2_monthly_history_table_id",
+        "feishu_v2_subgenre_fit_table_id",
+        "feishu_v2_representative_game_table_id",
+        "feishu_v2_metric_data_quality_table_id",
+        "feishu_v2_role_view_ids",
+        "feishu_v2_presentation_url",
+        "feishu_v2_chat_ids",
+    )
+    def _serialize_v2_sensitive_value(self, value: object) -> str | None:
+        return "<configured>" if value is not None else None
+
     @property
     def sensor_tower_request_config(self) -> SensorTowerRequestConfig:
         """Return validated request-boundary settings."""
@@ -359,6 +394,35 @@ class AppConfig(BaseSettings):
             )
         except ValueError:
             raise FeishuConfigurationError("Feishu inspection configuration is invalid") from None
+
+    def build_feishu_v2_delivery_config(self) -> FeishuV2DeliveryConfig:
+        """Build complete V2 settings only for a config-aware delivery operation."""
+
+        try:
+            return FeishuV2DeliveryConfig.from_values(
+                decision_table_id=self.feishu_v2_decision_table_id,
+                monthly_history_table_id=self.feishu_v2_monthly_history_table_id,
+                subgenre_fit_table_id=self.feishu_v2_subgenre_fit_table_id,
+                representative_game_table_id=self.feishu_v2_representative_game_table_id,
+                metric_data_quality_table_id=self.feishu_v2_metric_data_quality_table_id,
+                role_view_ids=self.feishu_v2_role_view_ids,
+                presentation_url=self.feishu_v2_presentation_url,
+                chat_ids=self.feishu_v2_chat_ids,
+                write_batch_size=self.feishu_v2_write_batch_size,
+                app_id=self.feishu_app_id,
+                app_secret=self.feishu_app_secret,
+                bitable_app_token=self.feishu_bitable_app_token,
+                api_base_url=self.feishu_api_base_url,
+                timeout_seconds=self.feishu_timeout_seconds,
+            )
+        except (TypeError, ValueError):
+            raise FeishuConfigurationError("Feishu V2 delivery configuration is invalid") from None
+
+    @property
+    def feishu_v2_delivery_config(self) -> FeishuV2DeliveryConfig:
+        """Return the complete V2 configuration for a live/dry-run operation."""
+
+        return self.build_feishu_v2_delivery_config()
 
     def build_sensor_tower_market_request(
         self,
