@@ -91,9 +91,11 @@ Source typed models and DuckDB tables are exactly `ThemeDecisionSummary`,
 `ThemeLaunchWindowAssessment`, and `ThemeDecisionRisk` from
 `theme_decision_summaries`, `theme_launch_window_assessments`, and
 `theme_decision_risks`.  Category Fit is read from the stored summary value;
-it is not recomputed.  The identity is the summary identity plus accepted
-T+1/T+2/T+3 and normalized-risk child identities.  Synchronization population
-is the complete accepted DECISION-001 target-month set for one scope.
+it is not recomputed.  The managed identity and technical key are exactly
+`ThemeDecisionSummary.identity` (`scope_name`, `cadence`, `period_start`,
+`period_end`, `game_theme`).  T+1/T+2/T+3 and normalized-risk child identities
+are not part of the Overview managed key.  Synchronization population is the
+complete accepted DECISION-001 target-month set for one scope.
 
 The field order is frozen below.  `D` means an explicit deterministic
 presentation derivation; otherwise the named source is the exact typed field.
@@ -101,7 +103,7 @@ presentation derivation; otherwise the named source is the exact typed field.
 | Order | Field | Type | Source | NULL / formatter |
 | ---: | --- | --- | --- | --- |
 | 1 | `technical_key` | text | D: accepted decision identity | required / plain |
-| 2-6 | `scope_name`, `cadence`, `period_start`, `period_end`, `game_theme` | text, text, date, date, text | `ThemeDecisionSummary` identity fields | unavailable stays NULL / dates `yyyy-MM-dd` |
+| 2-6 | `scope_name`, `cadence`, `period_start`, `period_end`, `game_theme` | text, text, date, date, text | `ThemeDecisionSummary` identity fields | unavailable stays NULL / dates `yyyy/MM/dd` |
 | 7 | `market_scope_statement` | text | D: fixed visible scope wording | always present / plain |
 | 8-16 | `decision_policy_version`, `recommendation`, `primary_reason_code`, `next_validation_action_code`, `confidence`, `market_size_band`, `growth_quality_state`, `competitive_structure_risk_band`, `category_fit_summary` | text | `ThemeDecisionSummary` exact fields | unavailable stays NULL / plain |
 | 17-19 | `t_plus_1_evidence_state`, `t_plus_1_confidence`, `t_plus_1_reason` | text | D: accepted launch row with `horizon_months=1` | unavailable stays NULL / plain |
@@ -109,11 +111,11 @@ presentation derivation; otherwise the named source is the exact typed field.
 | 23-25 | `t_plus_3_evidence_state`, `t_plus_3_confidence`, `t_plus_3_reason` | text | D: accepted launch row with `horizon_months=3` | unavailable stays NULL / plain |
 | 26-27 | `risk_codes`, `risk_severities` | text | D: normalized `ThemeDecisionRisk` tuples in identity order | unavailable stays NULL / deterministic text |
 | 28 | `source_policy_references` | text | `ThemeDecisionSummary.source_policy_references` | unavailable stays NULL / deterministic text |
-| 29 | `calculated_at` | datetime | `ThemeDecisionSummary.calculated_at` | unavailable stays NULL / `yyyy-MM-dd HH:mm:ss` |
+| 29 | `calculated_at` | date-time | `ThemeDecisionSummary.calculated_at` | unavailable stays NULL / `yyyy-MM-dd HH:mm` |
 | 30 | `is_latest_month` | checkbox | D: maximum accepted `period_start` | always boolean / checkbox |
 
-Stable sort is `scope_name, period_start, recommendation policy order,
-game_theme`.  The latest month is the maximum accepted `period_start`; older
+Stable sort is `scope_name ASC, period_start DESC, recommendation ASC by
+`recommendation_display_order`, `game_theme` ASC.  The latest month is the maximum accepted `period_start`; older
 rows remain historical evidence.  Owning roles are executive publishing,
 market intelligence, operations, and analysts.  Traceability fields are the
 technical key, scope and period identity, theme, decision policy version, and
@@ -134,7 +136,11 @@ Source typed models and DuckDB tables are `MonthlyMarketTotal`,
 `ThemeModelSummary`, `ThemeTrendScore`, and
 `ThemeMonetizationObservabilityMetric` from the corresponding accepted tables
 listed in the registry.  Rows join only on their exact shared month-and-theme
-identity; no raw snapshot join is permitted.
+identity.  `theme_monthly_metrics` (`theme_metrics`) is the population anchor:
+every accepted anchor row produces one history row.  The other source families
+are exact-identity left joins, so missing optional evidence remains NULL and
+never removes the anchor row.  Each source family keeps its own `calculated_at`
+timestamp provenance; the anchor timestamp is not reused for other workflows.
 
 The field order is frozen.  Technical `revenue_usd_*` source fields are shown
 with the business-facing label observable Revenue (USD).  The existing
@@ -144,14 +150,14 @@ not a V2 investment score and no new composite score is exposed.
 | Order | Field | Type | Source / derivation | NULL / formatter |
 | ---: | --- | --- | --- | --- |
 | 1 | `technical_key` | text | D: month-and-theme identity | required / plain |
-| 2-6 | `scope_name`, `cadence`, `period_start`, `period_end`, `game_theme` | text, text, date, date, text | `ThemeMonthlyMetric` identity | unavailable stays NULL / dates `yyyy-MM-dd` |
+| 2-6 | `scope_name`, `cadence`, `period_start`, `period_end`, `game_theme` | text, text, date, date, text | `ThemeMonthlyMetric` identity | unavailable stays NULL / dates `yyyy/MM/dd` |
 | 7-12 | `product_count`, `product_share`, `top_100_count`, `top_500_count`, `average_rank`, `median_rank` | number | `ThemeMonthlyMetric` | unavailable stays NULL / count `0`, ratio `0.00%`, rank `0.00` |
-| 13-15 | `downloads_coverage_count`, `downloads_sum`, `downloads_share` | number | `ThemeMarketStructureMetric` Downloads fields | NULL remains unavailable / count `0`, values `0.00`, share `0.00%` |
-| 16-18 | `observable_revenue_coverage_count`, `observable_revenue_usd_sum`, `observable_revenue_share` | number | `ThemeMarketStructureMetric.revenue_usd_*` | NULL remains unavailable / count `0`, values `0.00`, share `0.00%` |
+| 13-15 | `downloads_coverage_count`, `downloads_sum`, `downloads_share` | number | `ThemeMarketStructureMetric` Downloads fields | NULL remains unavailable / count `0`, amount `1,000.00`, share `0.00%` |
+| 16-18 | `observable_revenue_coverage_count`, `observable_revenue_usd_sum`, `observable_revenue_share` | number | `ThemeMarketStructureMetric.revenue_usd_*` | NULL remains unavailable / count `0`, USD `$0.00`, share `0.00%` |
 | 19-21 | `publisher_coverage_count`, `publisher_count`, `top_1_publisher_product_share` | number | `ThemeMarketStructureMetric` | NULL remains unavailable / count `0`, share `0.00%` |
 | 22-29 | `has_previous_month`, `market_new_entry_count`, `market_new_entry_share`, `theme_entry_count`, `theme_exit_count`, `continuing_theme_product_count`, `top_100_turnover_rate`, `top_500_turnover_rate` | checkbox, number, number, number, number, number, number, number | `ThemeGrowthSourceMetric` membership and turnover fields | missing prior month stays NULL except boolean / counts `0`, rates `0.00%` |
-| 30-36 | `downloads_current_coverage_count`, `downloads_current_sum`, `downloads_mom_growth_rate`, `downloads_market_new_entry_share_of_current`, `downloads_continuing_contribution`, `downloads_theme_entry_contribution`, `downloads_theme_exit_contribution` | number | `ThemeGrowthSourceMetric.downloads_*` | NULL remains unavailable / counts `0`, values `0.00`, ratios `0.00%` |
-| 37-43 | `observable_revenue_current_coverage_count`, `observable_revenue_current_sum`, `observable_revenue_mom_growth_rate`, `observable_revenue_market_new_entry_share_of_current`, `observable_revenue_continuing_contribution`, `observable_revenue_theme_entry_contribution`, `observable_revenue_theme_exit_contribution` | number | `ThemeGrowthSourceMetric.revenue_usd_*` | NULL remains unavailable / counts `0`, values `0.00`, ratios `0.00%` |
+| 30-36 | `downloads_current_coverage_count`, `downloads_current_sum`, `downloads_mom_growth_rate`, `downloads_market_new_entry_share_of_current`, `downloads_continuing_contribution`, `downloads_theme_entry_contribution`, `downloads_theme_exit_contribution` | number | `ThemeGrowthSourceMetric.downloads_*` | NULL remains unavailable / counts `0`, absolute Downloads `1,000.00`, ratios `0.00%` |
+| 37-43 | `observable_revenue_current_coverage_count`, `observable_revenue_current_sum`, `observable_revenue_mom_growth_rate`, `observable_revenue_market_new_entry_share_of_current`, `observable_revenue_continuing_contribution`, `observable_revenue_theme_entry_contribution`, `observable_revenue_theme_exit_contribution` | number | `ThemeGrowthSourceMetric.revenue_usd_*` | NULL remains unavailable / counts `0`, absolute USD `$0.00`, ratios `0.00%` |
 | 44-47 | `lifecycle_stage`, `direction_6m`, `direction_12m`, `direction_36m` | text | `ThemeModelSummary` | unavailable stays NULL / plain |
 | 48-50 | `median_normalized_slope_6m`, `median_normalized_slope_12m`, `median_normalized_slope_36m` | number | `ThemeModelSummary` | unavailable stays NULL / `0.0000` |
 | 51-53 | `stability_band_6m`, `stability_band_12m`, `stability_band_36m` | text | `ThemeModelSummary` | unavailable stays NULL / plain |
@@ -159,7 +165,7 @@ not a V2 investment score and no new composite score is exposed.
 | 62 | `legacy_6m_momentum_score` | number | `ThemeTrendScore.trend_score` as a labeled baseline | NULL remains unavailable / `0.00` |
 | 63 | `monetization_observability_status` | text | D: stored candidate distribution and observable-Revenue coverage | unavailable stays NULL / plain |
 | 64-65 | `model_policy_version`, `monetization_policy_version` | text | accepted model and monetization typed rows | unavailable stays NULL / plain |
-| 66 | `calculated_at` | datetime | accepted monthly typed row timestamp | unavailable stays NULL / `yyyy-MM-dd HH:mm:ss` |
+| 66 | `calculated_at` | date-time | accepted monthly typed row timestamp | unavailable stays NULL / `yyyy-MM-dd HH:mm` |
 
 Owning roles are market intelligence, executive publishing, operations, and
 analysts.  Stable sort is `scope_name, period_start, game_theme, cadence`.
@@ -178,21 +184,25 @@ Purpose: provide category-fit evidence and migration hypotheses in one table
 without confusing the two record identities.  Every record has a required
 `record_type` of exactly `category_fit` or `migration_hypothesis`.
 
-Category-fit rows use `ThemeCategoryFitAssessment.identity` from
-`theme_category_fit_assessments`.  Migration rows use
+Category-fit rows use exactly `ThemeCategoryFitAssessment.identity` from
+`theme_category_fit_assessments`; migration rows use exactly
 `ThemeMigrationHypothesis.identity` from `theme_migration_hypotheses`.
+The `record_type` prefix keeps the two identity shapes separate: category fit
+uses `game_subgenre`, while migration uses
+`validated_source_game_subgenre` plus `target_observed_game_subgenre`.
 Synchronization includes both populations.  Stable sort is
-`scope_name, period_start, game_theme, record_type, source/target Game
-Sub-genre`.
+`scope_name ASC, period_start DESC, game_theme ASC, record_type ASC by
+category_fit_state_display_order`.
 
 | Order | Field | Type | Source / derivation | NULL / formatter |
 | ---: | --- | --- | --- | --- |
 | 1 | `technical_key` | text | D: record-type-specific accepted identity | required / plain |
 | 2 | `record_type` | text | D: category_fit or migration_hypothesis | required / plain |
-| 3-7 | `scope_name`, `cadence`, `period_start`, `period_end`, `game_theme` | text, text, date, date, text | accepted child-row identity | unavailable stays NULL / dates `yyyy-MM-dd` |
-| 8-17 | `game_subgenre`, `fit_state`, `observation_month_count`, `target_month_product_count`, `target_month_downloads_coverage_count`, `target_month_downloads_sum`, `target_month_observable_revenue_coverage_count`, `target_month_observable_revenue_usd_sum`, `supporting_representative_product_count`, `evidence_limitations` | mixed | exact `ThemeCategoryFitAssessment` fields | NULL remains unavailable / counts `0`, values `0.00`, limitations deterministic text |
+| 3-7 | `scope_name`, `cadence`, `period_start`, `period_end`, `game_theme` | text, text, date, date, text | accepted child-row identity | unavailable stays NULL / dates `yyyy/MM/dd` |
+| 8-17 | `game_subgenre`, `fit_state`, `observation_month_count`, `target_month_product_count`, `target_month_downloads_coverage_count`, `target_month_downloads_sum`, `target_month_observable_revenue_coverage_count`, `target_month_observable_revenue_usd_sum`, `supporting_representative_product_count`, `evidence_limitations` | mixed | exact `ThemeCategoryFitAssessment` fields | NULL remains unavailable / counts `0`, Downloads `1,000.00`, USD `$0.00`, limitations deterministic text |
 | 18-24 | `validated_source_game_subgenre`, `target_observed_game_subgenre`, `hypothesis_status`, `supporting_evidence_codes`, `risk_limitation_codes`, `is_validated_fit`, `requires_product_validation` | mixed | exact `ThemeMigrationHypothesis` fields | NULL for category-fit fields; codes deterministic text; booleans remain boolean |
-| 25 | `calculated_at` | datetime | accepted record-type-specific child row | unavailable stays NULL / `yyyy-MM-dd HH:mm:ss` |
+| 25 | `decision_policy_version` | text | exact record-type-specific policy field | unavailable stays NULL / plain |
+| 26 | `calculated_at` | date-time | exact record-type-specific child-row timestamp | unavailable stays NULL / `yyyy-MM-dd HH:mm` |
 
 Category-fit ownership is product/R&D, market intelligence, and analysts.
 The table also belongs in analyst traceability views.  The latest target month
@@ -210,22 +220,25 @@ allowed.
 | Order | Field | Type | Source / derivation | NULL / formatter |
 | ---: | --- | --- | --- | --- |
 | 1 | `technical_key` | text | D: exact `ThemeRepresentativeGame` identity | required / plain |
-| 2-8 | `scope_name`, `cadence`, `period_start`, `period_end`, `game_theme`, `evidence_type`, `evidence_rank` | mixed | exact typed identity and evidence fields | unavailable stays NULL / dates `yyyy-MM-dd`, rank `0` |
+| 2-8 | `scope_name`, `cadence`, `period_start`, `period_end`, `game_theme`, `evidence_type`, `evidence_rank` | mixed | exact typed identity and evidence fields; this is the managed storage key | unavailable stays NULL / dates `yyyy/MM/dd`, rank `0` |
 | 9-10 | `source_app_id`, `unified_app_id` | text | exact typed identifiers for traceability | NULL remains unavailable; not printed in cards / plain |
 | 11-16 | `game_name`, `publisher_display_name`, `game_subgenre`, `game_product_model`, `game_art_style`, `game_setting` | text | exact accepted typed metadata on the row | unavailable stays NULL / plain |
-| 17-19 | `release_date_ww`, `rank_position`, `previous_rank_position` | date, number, number | exact typed fields | unavailable stays NULL / date `yyyy-MM-dd`, count `0` |
-| 20-22 | `downloads`, `previous_downloads`, `downloads_change` | number | exact typed Downloads evidence fields | NULL remains unavailable / `0.00` |
-| 23-25 | `observable_revenue_usd`, `previous_observable_revenue_usd`, `observable_revenue_usd_change` | number | exact typed `revenue_usd` evidence with business label | NULL remains unavailable / `0.00` |
+| 17-19 | `release_date_ww`, `rank_position`, `previous_rank_position` | date, number, number | exact typed fields | unavailable stays NULL / date `yyyy/MM/dd`, count `0` |
+| 20-22 | `downloads`, `previous_downloads`, `downloads_change` | number | exact typed Downloads evidence fields | NULL remains unavailable / `1,000.00` |
+| 23-25 | `observable_revenue_usd`, `previous_observable_revenue_usd`, `observable_revenue_usd_change` | number | exact typed `revenue_usd` evidence with business label | NULL remains unavailable / `$0.00` |
 | 26-27 | `is_market_new_entry`, `is_theme_entry` | checkbox | exact typed evidence flags | NULL remains unavailable / checkbox |
 | 28 | `store_url` | text | D: unavailable; no accepted typed source exposes a store URL | always NULL in Phase A / plain |
 | 29 | `source_metadata_limitation` | text | D: typed-row-only metadata limitation | always present / plain |
-| 30 | `calculated_at` | datetime | exact typed timestamp | unavailable stays NULL / `yyyy-MM-dd HH:mm:ss` |
+| 30 | `calculated_at` | date-time | exact typed timestamp | unavailable stays NULL / `yyyy-MM-dd HH:mm` |
 
 Owning roles are market intelligence, product/R&D, executive publishing, and
-analysts.  Stable sort is `scope_name, period_start, game_theme, evidence_type,
-evidence_rank, unified_app_id`.  The latest month can be filtered while
+analysts.  Stable sort is `scope_name ASC, period_start DESC, game_theme ASC,
+evidence_type ASC, evidence_rank ASC`.  The latest month can be filtered while
 historical evidence remains available.  Complete app-ID lists are never
 printed or exposed in logs or notification cards.
+
+The managed key excludes `source_app_id` and `unified_app_id`; those fields are
+traceability/display fields only and cannot create duplicate storage identities.
 
 App title, publisher, and dimensions are included only because the accepted
 typed row exposes them.  Store URL is explicitly unavailable rather than
@@ -245,19 +258,24 @@ and coverage evidence.  Phase A does not invent a DuckDB table.
 | ---: | --- | --- | --- | --- |
 | 1 | `technical_key` | text | D: record-type-specific definition/quality identity | required / plain |
 | 2 | `record_type` | text | D: metric_definition or data_quality_status | required / plain |
-| 3-12 | `metric_code`, `business_label`, `technical_source_field`, `definition`, `unit`, `source_table_name`, `policy_or_contract_version`, `null_meaning`, `known_limitation`, `role_visibility` | text | D: accepted project contract metadata | required for metric_definition; NULL for quality rows / plain |
-| 13 | `scope` | text | `MonthlyMarketTotal.scope_name` | required for quality rows; NULL for definitions / plain |
-| 14 | `covered_month_or_range` | date | D: accepted stored period boundary | required when observed; NULL when not observed / `yyyy-MM-dd` |
-| 15-17 | `quality_code`, `status`, `affected_source_or_metric` | text | D: accepted stored quality and coverage evidence | required for quality rows; NULL for definitions / plain |
-| 18-20 | `expected_count`, `observed_count`, `coverage` | number | D: accepted stored denominator, count, or coverage evidence | NULL is not zero / counts `0`, coverage `0.00%` |
-| 21 | `limitation` | text | D: accepted quality limitation | required for quality rows; NULL for definitions / plain |
-| 22 | `inspected_at` | datetime | D: accepted quality inspection timestamp | required when inspected; NULL otherwise / `yyyy-MM-dd HH:mm:ss` |
+| 3-12 | `metric_code`, `business_label`, `technical_source_field`, `definition`, `unit`, `source_table_name`, `policy_or_contract_version`, `null_meaning`, `known_limitation`, `role_visibility` | text | `FeishuMetricDefinitionSpec` registry | required for metric_definition; NULL for quality rows / plain |
+| 13 | `scope_name` | text | `MonthlyMarketTotal.scope_name` | required for quality rows; NULL for definitions / plain |
+| 14 | `cadence` | text | `MonthlyMarketTotal.cadence` | required for quality rows; NULL for definitions / plain |
+| 15 | `covered_month_or_range` | date | D: accepted stored period boundary | required when observed; NULL when not observed / `yyyy/MM/dd` |
+| 16-18 | `quality_code`, `status`, `affected_source_or_metric` | text | `FEISHU_DATA_QUALITY_STATUS_SPECS` and accepted stored evidence | required for quality rows; NULL for definitions / plain |
+| 19-21 | `expected_count`, `observed_count`, `coverage` | number | exact quality formulas from `MonthlyMarketTotal` | NULL is not zero / counts `0`, coverage `0.00%` |
+| 22 | `limitation` | text | exact quality specification limitation | required for quality rows; NULL for definitions / plain |
+| 23 | `inspected_at` | date-time | `MonthlyMarketTotal.calculated_at` | required when inspected; NULL otherwise / `yyyy-MM-dd HH:mm` |
 
 Owning roles are analysts, market intelligence, executive publishing,
-operations, and product/R&D.  Stable sort is `record_type, metric_code or
-quality_code, scope, covered_month_or_range`.  Definitions are not month
-calculations.  Quality rows expose actual observed coverage and do not imply a
-fixed denominator when stored sample counts differ.
+operations, and product/R&D.  Metric-definition identity is exactly
+`(record_type, metric_code, policy_or_contract_version)`.  Data-quality
+identity is exactly `(record_type, scope_name, cadence,
+covered_month_or_range, quality_code)`.  Stable sort is
+`record_type ASC, metric_code ASC, quality_code ASC, scope_name ASC,
+covered_month_or_range ASC`.  Definitions are not month calculations.
+Quality rows expose actual observed coverage and do not imply a fixed
+denominator when stored sample counts differ.
 
 ## 4. Dashboard contracts
 
@@ -270,7 +288,7 @@ creation, or dashboard-component API is claimed or implemented.
 | Theme Opportunity Overview | Executive and publishing leadership | Theme Decision Overview; Theme Monthly History | theme count, recommendation and confidence distributions, high-severity risks | month, scope, recommendation, confidence | recommendation, confidence, risk severity | decision -> history -> representative evidence | not Product Greenlight, forecast, or new investment score |
 | Market Trend Analysis | Market intelligence and analysts | Theme Monthly History; Metric Definitions and Data Quality | Downloads, observable Revenue (USD), coverage, concentration, lifecycle, seasonality | scope, month range, theme, coverage | monthly metrics, growth-source decomposition, concentration, lifecycle/seasonality | history -> evidence -> definitions/quality | legacy 6M Momentum is not a V2 investment score or forecast |
 | Theme x Category Opportunity | Product and R&D | Theme x Sub-genre Fit; Representative Game Evidence | fit counts, migration hypothesis count, Downloads and observable-Revenue coverage | month, theme, Game Sub-genre, record type, fit state | fit states, source-to-target hypotheses, limitations | fit -> representative evidence | migration is not proven fit or Product Greenlight |
-| Project and Launch Window | Operations, product, and publishing | Theme Decision Overview; Theme Monthly History | T+1/T+2/T+3 evidence state, confidence, reason, risk | month, scope, theme, recommendation, confidence | horizon states, reasons, risk severity | decision -> history -> definitions/quality | T+1/T+2/T+3 are not forecasts or a launch approval |
+| Project and Launch Window | Operations, product, and publishing | Theme Decision Overview; Theme Monthly History | T+1/T+2/T+3 evidence state, confidence, reason, risk | month, scope, theme, recommendation, confidence | horizon states, reasons, risk severity by theme/month | decision -> history -> definitions/quality | T+1/T+2/T+3 are not forecasts or a launch approval |
 
 ## 5. Role-view contracts
 
@@ -280,11 +298,11 @@ required in business-facing role views.
 
 | Role key | Source table | Visible fields | Required filters | Required sort | Groupings | Drill-down path | Hidden technical fields | Limitations |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `executive_publishing` | Theme Decision Overview | recommendation, reason, next action, confidence, market/growth/competition/category states, T+1/T+2/T+3 states | latest month, scope, recommendation | recommendation policy order, confidence descending, theme ascending | recommendation, confidence, risk severity | overview -> history -> representative evidence | technical key, policy references, policy version, raw period support fields | theme exploration only; no Product Greenlight or forecast |
-| `market_intelligence` | Theme Monthly History | month, theme, product/rank, Downloads, observable Revenue, coverage, growth sources, lifecycle, stability, seasonality, legacy 6M Momentum | scope, month range, theme | month descending, theme ascending | month, theme, lifecycle | history -> evidence -> metric/quality | technical key, cadence, period-end support fields | legacy 6M Momentum is baseline; NULL is not zero |
-| `product_rd` | Theme x Sub-genre Fit | record type, Game Sub-genre, fit state, observations, evidence codes, source/target categories, validation requirement | latest month, theme, record type, Game Sub-genre | record type, theme, source/target category | record type, fit state, hypothesis status | fit -> representative evidence -> history | technical key, scope/cadence support fields | migration requires product validation |
-| `operations` | Theme Decision Overview | recommendation, next action, confidence, T+1/T+2/T+3 states/confidence, risks | latest month, scope, confidence, risk severity | month descending, risk severity descending, theme ascending | horizon, risk severity, next action | overview -> history -> definitions/quality | technical key, cadence, period-end support fields | evidence does not decide launch timing or Greenlight |
-| `analyst` | Metric Definitions and Data Quality | metric definitions, source fields, policies, NULL meaning, limitations, scope, range, quality counts, coverage, timestamps | record type, scope, range, status | record type, metric/quality code, covered range | record type, source table, quality status | definitions/quality -> history -> decision | technical key | traceability and quality evidence is not recalculation |
+| `executive_publishing` | Theme Decision Overview | `period_start`, `game_theme`, `recommendation`, `primary_reason_code`, `next_validation_action_code`, `confidence`, `market_size_band`, `growth_quality_state`, `competitive_structure_risk_band`, `category_fit_summary`, `t_plus_1_evidence_state`, `t_plus_2_evidence_state`, `t_plus_3_evidence_state` | `is_latest_month`, `scope_name`, `recommendation` | `recommendation` ASC by `recommendation_display_order`, `confidence` DESC by `confidence_display_order`, `game_theme` ASC | `recommendation`, `confidence`, `risk_severities` | overview -> history -> representative evidence | `technical_key`, `source_policy_references`, `decision_policy_version`, `scope_name`, `cadence`, `period_end` | theme exploration only; no Product Greenlight or forecast |
+| `market_intelligence` | Theme Monthly History | `period_start`, `game_theme`, `product_count`, `product_share`, `downloads_sum`, `downloads_share`, `observable_revenue_usd_sum`, `observable_revenue_share`, `has_previous_month`, `market_new_entry_count`, `market_new_entry_share`, `theme_entry_count`, `theme_exit_count`, `continuing_theme_product_count`, `top_100_turnover_rate`, `top_500_turnover_rate`, `downloads_current_coverage_count`, `downloads_current_sum`, `downloads_mom_growth_rate`, `downloads_market_new_entry_share_of_current`, `downloads_continuing_contribution`, `downloads_theme_entry_contribution`, `downloads_theme_exit_contribution`, `observable_revenue_current_coverage_count`, `observable_revenue_current_sum`, `observable_revenue_mom_growth_rate`, `observable_revenue_market_new_entry_share_of_current`, `observable_revenue_continuing_contribution`, `observable_revenue_theme_entry_contribution`, `observable_revenue_theme_exit_contribution`, `lifecycle_stage`, `direction_6m`, `direction_12m`, `direction_36m`, `stability_band_6m`, `stability_band_12m`, `stability_band_36m`, `seasonality_history_month_count`, `seasonality_complete_year_count`, `downloads_peak_calendar_month`, `downloads_trough_calendar_month`, `downloads_seasonality_amplitude`, `observable_revenue_peak_calendar_month`, `observable_revenue_trough_calendar_month`, `observable_revenue_seasonality_amplitude`, `legacy_6m_momentum_score` | `scope_name`, `period_start`, `game_theme` | `period_start` DESC, `game_theme` ASC | `period_start`, `game_theme`, `lifecycle_stage` | history -> evidence -> metric/quality | `technical_key`, `cadence`, `period_end`, `model_policy_version`, `monetization_policy_version` | legacy 6M Momentum is baseline; NULL is not zero |
+| `product_rd` | Theme x Sub-genre Fit | `period_start`, `game_theme`, `record_type`, `game_subgenre`, `fit_state`, `observation_month_count`, `target_month_product_count`, `validated_source_game_subgenre`, `target_observed_game_subgenre`, `hypothesis_status`, `supporting_evidence_codes`, `risk_limitation_codes`, `requires_product_validation` | `period_start`, `game_theme`, `record_type`, `game_subgenre` | `record_type` ASC by `category_fit_state_display_order`, `game_theme` ASC, `game_subgenre` ASC, `validated_source_game_subgenre` ASC, `target_observed_game_subgenre` ASC | `record_type`, `fit_state`, `hypothesis_status` | fit -> representative evidence -> history | `technical_key`, `scope_name`, `cadence`, `period_end`, `decision_policy_version` | migration requires product validation |
+| `operations` | Theme Decision Overview | `period_start`, `game_theme`, `recommendation`, `next_validation_action_code`, `confidence`, `t_plus_1_evidence_state`, `t_plus_1_confidence`, `t_plus_2_evidence_state`, `t_plus_2_confidence`, `t_plus_3_evidence_state`, `t_plus_3_confidence`, `risk_codes`, `risk_severities` | `is_latest_month`, `scope_name`, `confidence`, `risk_severities` | `period_start` DESC, `risk_severities` ASC by `risk_severity_display_order`, `game_theme` ASC | `t_plus_1_evidence_state`, `t_plus_2_evidence_state`, `t_plus_3_evidence_state` | overview -> history -> metric/quality | `technical_key`, `source_policy_references`, `decision_policy_version`, `cadence`, `period_end` | evidence does not decide launch timing or Greenlight |
+| `analyst` | Metric Definitions and Data Quality | `record_type`, `metric_code`, `business_label`, `technical_source_field`, `definition`, `unit`, `source_table_name`, `policy_or_contract_version`, `null_meaning`, `known_limitation`, `role_visibility`, `scope_name`, `cadence`, `covered_month_or_range`, `quality_code`, `status`, `expected_count`, `observed_count`, `coverage`, `inspected_at` | `record_type`, `scope_name`, `covered_month_or_range`, `status` | `record_type` ASC, `metric_code` ASC, `quality_code` ASC, `covered_month_or_range` ASC | `record_type`, `source_table_name`, `status` | definitions/quality -> history -> decision | `technical_key` | traceability and quality evidence is not recalculation |
 
 ## 6. Monthly notification-card contract
 
@@ -310,9 +328,14 @@ Theme Decision Overview.  The card contains:
 - one button using the configured presentation URL; and
 - generated timestamp.
 
-Attention sorting is explicit and stable: recommendation policy order,
-confidence ascending, highest existing risk severity descending, and theme
-ascending.  No new score selects attention items.  The URL comes from
+Attention items are included only when the row is from the latest accepted
+`period_start` and its existing `recommendation` is
+`prioritize_validation`, `selective_validation`, or `small_experiment`, or
+its existing `risk_severities` contains `high`.  The list is capped at five
+items.  Sorting is exactly `recommendation` ASC by
+`recommendation_display_order`, `confidence` ASC by `confidence_display_order`,
+`risk_severities` ASC by `risk_severity_display_order`, and `game_theme` ASC.
+No new score selects attention items.  The URL comes from
 `APP_FEISHU_V2_PRESENTATION_URL`; it is never constructed from or logged with
 a secret app token.
 
@@ -374,3 +397,89 @@ or updates, record inspection or synchronization, group-message sending,
 views, dashboards, option colors, CLI commands, runtime configuration fields,
 workflow automation, storage changes, or any HTTP request.  Existing
 FEISHU-001 through FEISHU-003 behavior is unchanged.
+
+## 10. FEISHU-004 Phase A acceptance-correction freeze
+
+The acceptance-correction contract version is `FEISHU004_V1`.  The only
+logical types are `text`, `number`, `date`, `date-time`, and `checkbox`.
+`datetime` is not a contract type.  Date values use `yyyy/MM/dd`; date-time
+values use `yyyy-MM-dd HH:mm`.  Presentation formatters are the existing
+`field_schema` constants and have these exact business meanings:
+
+| Business value | Formatter |
+| --- | --- |
+| Counts and ranks | `0` |
+| Ordinary numeric values | `0.00` |
+| Absolute Downloads | `1,000.00` |
+| Ratios and shares | `0.00%` |
+| Absolute observable Revenue (USD) | `$0.00` |
+
+The six contribution fields are absolute amounts, not percentages:
+Downloads contributions use `1,000.00`, and observable-Revenue contributions
+use `$0.00`.  Only fields explicitly named as shares, rates, ratios, or
+coverage use `0.00%`.
+
+### 10.1 Traceability and source registries
+
+Every presentation field has an immutable record-type-aware source
+specification.  A source specification is either an exact field from the
+declared typed source table or a named stable derivation code.  The pure-memory
+source registry is generated from `dataclasses.fields` for every typed source
+model, and includes the presentation metadata registry as its separate source
+family.  A field source is rejected when its table, field, model, record-type
+mapping, or derivation code is not declared by the contract.  Raw Sensor Tower,
+metadata, HTTP, and invented foreign-model fields are never valid sources.
+
+Stable sort fields, latest-month fields, visible fields, hidden technical
+fields, required filters, groupings, drill-down targets, and notification
+attention fields are all validated against their owning table schemas.  Sort
+orders use the immutable references `recommendation_display_order`,
+`confidence_display_order`, `risk_severity_display_order`,
+`launch_horizon_display_order`, and `category_fit_state_display_order` where
+the contract calls for them.
+
+### 10.2 Identity and history invariants
+
+The Overview identity is exactly `ThemeDecisionSummary.identity`:
+`(scope_name, cadence, period_start, period_end, game_theme)`.  Launch-window
+and normalized-risk child identities are not appended to that managed key.
+Representative evidence uses exactly the seven storage identity fields
+`(scope_name, cadence, period_start, period_end, game_theme, evidence_type,
+evidence_rank)`; source and unified app IDs are traceability fields only.
+Category-fit and migration rows remain separate record types with their exact
+typed identities.  Metric-definition identity is
+`(record_type, metric_code, policy_or_contract_version)`.  Data-quality identity
+is `(record_type, scope_name, cadence, covered_month_or_range, quality_code)`.
+
+`theme_metrics` from `theme_monthly_metrics` is the Theme Monthly History
+population anchor.  Every accepted anchor row produces one history row.  The
+other accepted source families are exact-identity left joins; missing optional
+evidence remains NULL and does not remove the anchor row.  Each source family
+retains separate `calculated_at` timestamp provenance.
+
+### 10.3 Quality and decision-display invariants
+
+The four quality codes and their stored-count formulas are fixed:
+
+| Quality code | Expected count | Observed count |
+| --- | --- | --- |
+| `theme_classification_coverage` | `MonthlyMarketTotal.snapshot_count` | `theme_present_count` |
+| `metadata_coverage` | `MonthlyMarketTotal.snapshot_count` | `metadata_coverage_count` |
+| `downloads_coverage` | `MonthlyMarketTotal.snapshot_count` | `units_absolute_coverage_count` |
+| `observable_revenue_coverage` | `MonthlyMarketTotal.snapshot_count` | `revenue_absolute_coverage_count` |
+
+Coverage is NULL when the denominator is unavailable or zero.  Allowed status
+values are exactly `complete`, `partial`, `unavailable`, and
+`not_applicable`.  The selected Top-N cap of `1000` is a source-sample
+limitation and is never substituted as a coverage denominator.
+
+Risk severity is reported by theme and month.  It is not assigned by launch
+horizon.  Launch horizons expose evidence state, confidence, and reason only.
+Display orders are deterministic: recommendation policy order, confidence
+display order, risk-severity display order, launch-horizon order, and
+category-fit-state order, as applicable; no new score is introduced.
+
+The notification attention list uses only existing decision fields, includes
+latest-period rows meeting the frozen recommendation-or-high-risk rule, is
+capped at five items, and uses the frozen recommendation/confidence/risk/theme
+sort tuple.  It does not calculate or persist a new ranking score.
