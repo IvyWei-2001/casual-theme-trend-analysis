@@ -431,9 +431,28 @@ business-delivery contract and pure immutable registry.  Phase B adds the
 immutable `FeishuV2TableTargets`, `FeishuV2RoleViewTargets`, and
 `FeishuV2DeliveryConfig` models plus the pure
 `build_feishu_v2_schema_plan()` / `validate_feishu_v2_schema_plan()` boundary.
+All public V2 construction paths convert structured validation failures into a
+generic `FeishuConfigurationError`; identifiers, credentials, URLs, chat IDs,
+and supplied values are absent from exception strings, representations, and
+serializations.  The five physical table targets must be pairwise distinct.
+Role-view JSON may be absent or empty, but an explicitly present role value must
+be a non-empty `vew...` string.  Presentation URLs require absolute HTTPS
+without userinfo, a valid urllib port, and bounded percent-decoding checks for
+the shared Bitable token.  V2 environment values are retained as raw optional
+settings during ordinary `AppConfig` bootstrap and validated only by the
+dedicated delivery builder; the default write batch size remains `100`.
+
 The plan is deterministic metadata only: it reports 191 logical fields, 5
 required existing-primary Text bindings, 186 non-primary fields, 186 supported
 non-primary fields, and zero unsupported schema fields across the five tables.
+Each table also carries the exact Phase A immutable identity-spec tuple and
+`fail_before_write` stale-record policy.  Unsupported capability codes are
+derived from a machine-readable, exactly-once coverage of the Phase A
+`api_support_matrix`, rather than from a second capability list.  The plan
+preserves the exact dashboard status
+`manual_setup_until_verified_api_contract` and notification-card status
+`reference_pattern_not_yet_implemented`, and plan-only output includes sanitized
+per-table counts, capability count, stale-policy summary, and those statuses.
 It has no request payloads, records, IDs, tokens, URLs, timestamps, or file,
 database, network, credential, or configuration access.  The only Phase B CLI
 operation is `python -m src plan-feishu-v2 --plan-only`; without the flag, live

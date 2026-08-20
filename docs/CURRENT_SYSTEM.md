@@ -223,17 +223,25 @@ versus deferred API-support matrix.
 Phase B adds immutable typed models for the five table targets, optional role
 view targets, and the complete config-aware delivery settings while reusing
 the existing shared Feishu credentials and Bitable app token.  General
-bootstrap remains usable without V2 settings.  Its pure schema planner is
-derived only from the Phase A registry and reports 191 logical fields, 186
-non-primary fields, 186 supported non-primary fields, zero unsupported schema
-fields, and one required existing primary Text binding per table.  The logical
-`technical_key` is excluded from non-primary creation metadata; the live
-primary name and ID are discovered only by a later field-list preflight.
+bootstrap remains usable without V2 settings, including malformed unused V2
+environment values; the dedicated builder is the only V2 validation boundary.
+Public V2 validation errors are sanitized, the five physical table targets are
+pairwise distinct, explicit role-view nulls are rejected, and presentation URL
+checks include valid ports and bounded percent-decoding token rejection.  Its
+pure schema planner is derived only from the Phase A registry and reports 191
+logical fields, 186 non-primary fields, 186 supported non-primary fields, zero
+unsupported schema fields, and one required existing primary Text binding per
+table.  Each plan table retains the exact Phase A identity specs and stale
+policy; capability coverage is validated exactly against the Phase A API matrix.
+The logical `technical_key` is excluded from non-primary creation metadata; the
+live primary name and ID are discovered only by a later field-list preflight.
 
 `python -m src plan-feishu-v2 --plan-only` is the only Phase B command.  It is
 credential-free, deterministic, and has no configuration, `.env`/YAML,
 network, DuckDB, Parquet, or file-write access.  It prints only sanitized
-aggregates, canonical table keys, and deferred capability codes.  Live V2
+aggregates, canonical table keys, per-table logical/non-primary counts,
+unsupported capability count, stale-policy summary, and exact Phase A
+dashboard/card statuses.  Live V2
 authentication, table synchronization, views, dashboards, option colors,
 interactive cards, record or stale-record deletion, and automation remain
 unimplemented.  The no-flag command fails with a sanitized not-implemented

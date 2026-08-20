@@ -144,12 +144,17 @@ planning.  It reuses the shared Feishu credentials, requires all five table
 IDs only for a future config-aware live/dry-run operation, preserves the
 frozen role-key and batch-size contracts, and reports the existing primary
 Text binding separately from 186 non-primary fields across the five tables.
-`python -m src plan-feishu-v2 --plan-only` validates the Phase A registry and
-prints deterministic sanitized aggregates, canonical table keys, and deferred
-capability codes without configuration, credentials, network, DuckDB,
-Parquet, or file access.  The logical `technical_key` is never a non-primary
-create field, and live field name/ID discovery remains a later field-list
-preflight.
+Public V2 validation is sanitized; table targets are pairwise distinct; role
+view values and presentation URLs are strictly validated; and malformed V2
+settings do not block unrelated `AppConfig` bootstrap.  `python -m src
+plan-feishu-v2 --plan-only` validates the Phase A registry and prints
+deterministic sanitized aggregates, per-table field counts, stale-policy and
+capability summaries, and exact dashboard/card statuses without configuration,
+credentials, network, DuckDB, Parquet, or file access.  Its capability mapping
+covers each Phase A reference-observed or manual/deferred matrix entry exactly
+once, and each plan table carries the exact Phase A identity-spec tuple.  The
+logical `technical_key` is never a non-primary create field, and live field
+name/ID discovery remains a later field-list preflight.
 
 Live V2 authentication, synchronization, messaging, role-view or dashboard
 creation, option colors, interactive cards, record deletion, stale-record

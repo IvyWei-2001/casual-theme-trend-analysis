@@ -6,20 +6,22 @@ import json
 import math
 from collections.abc import Mapping, Sequence
 from types import MappingProxyType
-from typing import Final
-from urllib.parse import urlsplit
+from typing import Any, Final, cast
+from urllib.parse import unquote, urlsplit
 
 from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
     SecretStr,
+    ValidationError,
     field_validator,
     model_serializer,
     model_validator,
 )
 
 from .business_contract import FEISHU_OPERATIONAL_WRITE_BATCH_SIZE
+from .errors import FeishuConfigurationError
 from .models import (
     DEFAULT_FEISHU_API_BASE_URL,
     DEFAULT_FEISHU_TIMEOUT_SECONDS,
@@ -52,6 +54,51 @@ class _FeishuV2Model(BaseModel):
         frozen=True,
         hide_input_in_errors=True,
     )
+
+    @classmethod
+    def _prevalidate_public_input(cls, value: object) -> None:
+        """Run input checks that must remain safe before Pydantic parses values."""
+
+    def __init__(self, **data: Any) -> None:
+        type(self)._prevalidate_public_input(data)
+        try:
+            super().__init__(**data)
+        except ValidationError:
+            raise FeishuConfigurationError(_FEISHU_V2_CONFIGURATION_ERROR) from None
+
+    @classmethod
+    def model_validate(cls, obj: Any, *args: Any, **kwargs: Any) -> Any:
+        cls._prevalidate_public_input(obj)
+        try:
+            return super().model_validate(obj, *args, **kwargs)
+        except ValidationError:
+            raise FeishuConfigurationError(_FEISHU_V2_CONFIGURATION_ERROR) from None
+
+    @classmethod
+    def model_validate_json(
+        cls,
+        json_data: str | bytes | bytearray,
+        *args: Any,
+        **kwargs: Any,
+    ) -> Any:
+        try:
+            return super().model_validate_json(json_data, *args, **kwargs)
+        except ValidationError:
+            raise FeishuConfigurationError(_FEISHU_V2_CONFIGURATION_ERROR) from None
+
+    @classmethod
+    def model_validate_strings(cls, obj: Any, *args: Any, **kwargs: Any) -> Any:
+        cls._prevalidate_public_input(obj)
+        try:
+            return super().model_validate_strings(obj, *args, **kwargs)
+        except ValidationError:
+            raise FeishuConfigurationError(_FEISHU_V2_CONFIGURATION_ERROR) from None
+
+    def __str__(self) -> str:
+        return repr(self)
+
+
+_FEISHU_V2_CONFIGURATION_ERROR: Final[str] = "Feishu V2 delivery configuration is invalid"
 
 
 def _non_empty_text(value: object, *, label: str) -> str:
@@ -93,6 +140,12 @@ def _parse_role_view_json(value: object) -> dict[str, object]:
     unknown_keys = set(parsed).difference(FEISHU_V2_ROLE_VIEW_KEYS)
     if unknown_keys:
         raise ValueError("role-view configuration contains an unsupported key")
+    if any(
+        key in parsed
+        and (parsed[key] is None or not isinstance(parsed[key], str) or not parsed[key].strip())
+        for key in FEISHU_V2_ROLE_VIEW_KEYS
+    ):
+        raise ValueError("role-view configuration values must be non-empty strings")
     return parsed
 
 
@@ -132,6 +185,7 @@ def _validate_presentation_url(value: object) -> str | None:
     try:
         parsed = urlsplit(cleaned)
         hostname = parsed.hostname
+        _ = parsed.port
     except ValueError as error:
         raise ValueError("presentation URL must be an absolute https URL") from error
     if (
@@ -145,6 +199,42 @@ def _validate_presentation_url(value: object) -> str | None:
     return cleaned
 
 
+def _contains_after_bounded_percent_decoding(value: str, needle: str) -> bool:
+    current = value
+    for _ in range(3):
+        if needle in current:
+            return True
+        decoded = unquote(current)
+        if decoded == current:
+            return False
+        current = decoded
+    return needle in current
+
+
+def _url_contains_token(url: str, token: str) -> bool:
+    parsed = urlsplit(url)
+    return any(
+        _contains_after_bounded_percent_decoding(component, token)
+        for component in (parsed.netloc, parsed.path, parsed.query, parsed.fragment)
+    )
+
+
+def _validate_distinct_table_target_values(values: Mapping[object, object]) -> None:
+    if not all(field_name in values for field_name in FEISHU_V2_TABLE_TARGET_FIELDS):
+        return
+    raw_values = tuple(values[field_name] for field_name in FEISHU_V2_TABLE_TARGET_FIELDS)
+    if not all(isinstance(value, str) for value in raw_values):
+        return
+    text_values = tuple(value for value in raw_values if isinstance(value, str))
+    if len(text_values) != len(raw_values):
+        return
+    normalized_values = tuple(value.strip() for value in text_values)
+    if len(normalized_values) != len(set(normalized_values)):
+        raise FeishuConfigurationError(
+            "Feishu V2 table target identifiers must be pairwise distinct"
+        )
+
+
 class FeishuV2TableTargets(_FeishuV2Model):
     """The five required, config-aware V2 Bitable table identifiers."""
 
@@ -154,6 +244,11 @@ class FeishuV2TableTargets(_FeishuV2Model):
     representative_game_table_id: str = Field(repr=False)
     metric_data_quality_table_id: str = Field(repr=False)
 
+    @classmethod
+    def _prevalidate_public_input(cls, value: object) -> None:
+        if isinstance(value, Mapping):
+            _validate_distinct_table_target_values(value)
+
     @field_validator(*FEISHU_V2_TABLE_TARGET_FIELDS, mode="before")
     @classmethod
     def _validate_table_id(cls, value: object) -> str:
@@ -161,6 +256,13 @@ class FeishuV2TableTargets(_FeishuV2Model):
         if not cleaned.startswith("tbl"):
             raise ValueError("Feishu V2 table identifiers must begin with tbl")
         return cleaned
+
+    @model_validator(mode="after")
+    def _validate_distinct_table_targets(self) -> FeishuV2TableTargets:
+        _validate_distinct_table_target_values(
+            {field_name: getattr(self, field_name) for field_name in FEISHU_V2_TABLE_TARGET_FIELDS}
+        )
+        return self
 
     @model_serializer
     def _serialize_safely(self) -> dict[str, str]:
@@ -179,6 +281,15 @@ class FeishuV2RoleViewTargets(_FeishuV2Model):
     operations: str | None = Field(default=None, repr=False)
     analyst: str | None = Field(default=None, repr=False)
 
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_explicit_null_views(cls, value: object) -> object:
+        if isinstance(value, Mapping) and any(
+            key in value and value[key] is None for key in FEISHU_V2_ROLE_VIEW_KEYS
+        ):
+            raise ValueError("role-view configuration values must be non-empty strings")
+        return value
+
     @field_validator(*FEISHU_V2_ROLE_VIEW_KEYS, mode="before")
     @classmethod
     def _validate_view_id(cls, value: object) -> str | None:
@@ -191,7 +302,11 @@ class FeishuV2RoleViewTargets(_FeishuV2Model):
 
     @classmethod
     def from_json(cls, value: object) -> FeishuV2RoleViewTargets:
-        return cls.model_validate(_parse_role_view_json(value))
+        try:
+            parsed = _parse_role_view_json(value)
+        except (TypeError, ValueError):
+            raise FeishuConfigurationError(_FEISHU_V2_CONFIGURATION_ERROR) from None
+        return cast(FeishuV2RoleViewTargets, cls.model_validate(parsed))
 
     @property
     def configured_view_ids(self) -> Mapping[str, str]:
@@ -231,6 +346,13 @@ class FeishuV2DeliveryConfig(_FeishuV2Model):
     bitable_app_token: SecretStr = Field(repr=False)
     api_base_url: str = DEFAULT_FEISHU_API_BASE_URL
     timeout_seconds: float = DEFAULT_FEISHU_TIMEOUT_SECONDS
+
+    @classmethod
+    def _prevalidate_public_input(cls, value: object) -> None:
+        if isinstance(value, Mapping):
+            table_targets = value.get("table_targets")
+            if isinstance(table_targets, Mapping):
+                _validate_distinct_table_target_values(table_targets)
 
     @field_validator("app_id", mode="before")
     @classmethod
@@ -275,7 +397,16 @@ class FeishuV2DeliveryConfig(_FeishuV2Model):
     @field_validator("write_batch_size", mode="before")
     @classmethod
     def _validate_batch_size(cls, value: object) -> int:
-        if isinstance(value, bool) or not isinstance(value, int):
+        if isinstance(value, bool):
+            raise ValueError("Feishu V2 write batch size must be an integer between 1 and 1000")
+        if isinstance(value, str):
+            try:
+                value = int(value.strip())
+            except (TypeError, ValueError) as error:
+                raise ValueError(
+                    "Feishu V2 write batch size must be an integer between 1 and 1000"
+                ) from error
+        if not isinstance(value, int):
             raise ValueError("Feishu V2 write batch size must be an integer between 1 and 1000")
         return validate_record_write_batch_size(value)
 
@@ -287,8 +418,8 @@ class FeishuV2DeliveryConfig(_FeishuV2Model):
     @model_validator(mode="after")
     def _reject_token_in_presentation_url(self) -> FeishuV2DeliveryConfig:
         token = self.bitable_app_token.get_secret_value()
-        if self.presentation_url is not None and token in self.presentation_url:
-            raise ValueError("presentation URL must not contain the configured Bitable token")
+        if self.presentation_url is not None and _url_contains_token(self.presentation_url, token):
+            raise ValueError("presentation URL must not contain the configured credential")
         return self
 
     @model_serializer
@@ -327,25 +458,28 @@ class FeishuV2DeliveryConfig(_FeishuV2Model):
     ) -> FeishuV2DeliveryConfig:
         """Build the complete V2 model from shared settings and nine V2 keys."""
 
-        return cls.model_validate(
-            {
-                "table_targets": {
-                    "decision_table_id": decision_table_id,
-                    "monthly_history_table_id": monthly_history_table_id,
-                    "subgenre_fit_table_id": subgenre_fit_table_id,
-                    "representative_game_table_id": representative_game_table_id,
-                    "metric_data_quality_table_id": metric_data_quality_table_id,
-                },
-                "role_view_targets": role_view_ids,
-                "presentation_url": presentation_url,
-                "chat_ids": chat_ids,
-                "write_batch_size": write_batch_size,
-                "app_id": app_id,
-                "app_secret": app_secret,
-                "bitable_app_token": bitable_app_token,
-                "api_base_url": api_base_url,
-                "timeout_seconds": timeout_seconds,
-            }
+        return cast(
+            FeishuV2DeliveryConfig,
+            cls.model_validate(
+                {
+                    "table_targets": {
+                        "decision_table_id": decision_table_id,
+                        "monthly_history_table_id": monthly_history_table_id,
+                        "subgenre_fit_table_id": subgenre_fit_table_id,
+                        "representative_game_table_id": representative_game_table_id,
+                        "metric_data_quality_table_id": metric_data_quality_table_id,
+                    },
+                    "role_view_targets": role_view_ids,
+                    "presentation_url": presentation_url,
+                    "chat_ids": chat_ids,
+                    "write_batch_size": write_batch_size,
+                    "app_id": app_id,
+                    "app_secret": app_secret,
+                    "bitable_app_token": bitable_app_token,
+                    "api_base_url": api_base_url,
+                    "timeout_seconds": timeout_seconds,
+                }
+            ),
         )
 
     def __repr__(self) -> str:

@@ -7,10 +7,17 @@ from types import MappingProxyType
 
 import pytest
 
-from src.feishu.business_contract import build_feishu_business_delivery_contract
+import src.feishu.business_schema as business_schema_module
+from src.feishu.business_contract import (
+    FEISHU_DASHBOARD_SETUP_STATUS,
+    FEISHU_NOTIFICATION_CARD_STATUS,
+    build_feishu_business_delivery_contract,
+)
 from src.feishu.business_schema import (
+    FEISHU_V2_CAPABILITY_API_COVERAGE,
     FEISHU_V2_MANUAL_DASHBOARD_STATUS,
     FEISHU_V2_MANUAL_VIEW_STATUS,
+    FEISHU_V2_NOTIFICATION_CARD_STATUS,
     FeishuV2SchemaPlan,
     build_feishu_v2_schema_plan,
     format_feishu_v2_schema_plan_only,
@@ -64,6 +71,11 @@ def test_plan_has_exact_phase_a_table_order_counts_and_primary_bindings() -> Non
         assert table.stale_record_policy == "fail_before_write"
         assert table.manual_view_status == FEISHU_V2_MANUAL_VIEW_STATUS
         assert table.manual_dashboard_status == FEISHU_V2_MANUAL_DASHBOARD_STATUS
+        assert table.identity_specs == next(
+            expected.identity_specs
+            for expected in build_feishu_business_delivery_contract().tables
+            if expected.key == table.key
+        )
 
 
 def test_plan_fields_preserve_phase_a_order_and_verified_api_properties() -> None:
@@ -130,6 +142,7 @@ def test_plan_is_frozen_and_does_not_expose_create_payloads() -> None:
 
 def test_unsupported_capabilities_are_stable_and_have_boundaries() -> None:
     plan = build_feishu_v2_schema_plan()
+    contract = build_feishu_business_delivery_contract()
 
     assert plan.unsupported_capability_codes == EXPECTED_CAPABILITY_CODES
     assert plan.unsupported_capability_count == len(EXPECTED_CAPABILITY_CODES)
@@ -144,6 +157,32 @@ def test_unsupported_capabilities_are_stable_and_have_boundaries() -> None:
         "reference_observed_not_accepted",
         "deferred",
     }
+    covered_entries = tuple(
+        entry
+        for capability in plan.unsupported_capabilities
+        for entry in capability.covered_api_support_entries
+    )
+    expected_entries = tuple(
+        (status, entry)
+        for status, entries in contract.api_support_matrix.items()
+        if status != "already_verified_current_repository"
+        for entry in entries
+    )
+    assert len(covered_entries) == len(set(covered_entries))
+    assert set(covered_entries) == set(expected_entries)
+    for capability in plan.unsupported_capabilities:
+        assert capability.covered_api_support_entries == FEISHU_V2_CAPABILITY_API_COVERAGE[
+            capability.code
+        ]
+
+
+def test_plan_uses_exact_phase_a_dashboard_and_card_statuses() -> None:
+    plan = build_feishu_v2_schema_plan()
+
+    assert plan.dashboard_setup_status == FEISHU_DASHBOARD_SETUP_STATUS
+    assert plan.manual_dashboard_status == FEISHU_V2_MANUAL_DASHBOARD_STATUS
+    assert plan.notification_card_implementation_status == FEISHU_NOTIFICATION_CARD_STATUS
+    assert plan.notification_card_status == FEISHU_V2_NOTIFICATION_CARD_STATUS
 
 
 def test_plan_flags_are_all_disabled_and_repeated_builds_are_equal() -> None:
@@ -194,3 +233,35 @@ def test_validate_rejects_mutated_aggregate_and_capability_metadata() -> None:
     )
     with pytest.raises(FeishuSchemaValidationError):
         validate_feishu_v2_schema_plan(invalid_capabilities)
+
+
+def test_validate_rejects_mutated_identity_specs() -> None:
+    plan = build_feishu_v2_schema_plan()
+    first_table = plan.tables[0]
+    invalid_table = replace(first_table, identity_specs=first_table.identity_specs[:-1])
+    invalid_plan = replace(plan, tables=(invalid_table, *plan.tables[1:]))
+
+    with pytest.raises(FeishuSchemaValidationError):
+        validate_feishu_v2_schema_plan(invalid_plan)
+
+
+def test_plan_rejects_mutated_phase_a_api_support_matrix(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    contract = build_feishu_business_delivery_contract()
+    matrix = dict(contract.api_support_matrix)
+    matrix["reference_observed_not_yet_accepted"] = (
+        *matrix["reference_observed_not_yet_accepted"],
+        "invented capability",
+    )
+
+    def mutated_contract() -> object:
+        return replace(contract, api_support_matrix=matrix)
+
+    monkeypatch.setattr(
+        business_schema_module,
+        "build_feishu_business_delivery_contract",
+        mutated_contract,
+    )
+    with pytest.raises(FeishuSchemaValidationError):
+        build_feishu_v2_schema_plan()

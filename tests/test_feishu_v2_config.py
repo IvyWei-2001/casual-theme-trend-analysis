@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from urllib.parse import quote
 
 import pytest
 from pydantic import ValidationError
@@ -13,6 +14,7 @@ from src.feishu.config import (
     FEISHU_V2_WRITE_BATCH_SIZE_DEFAULT,
     FeishuV2DeliveryConfig,
     FeishuV2RoleViewTargets,
+    FeishuV2TableTargets,
 )
 from src.feishu.errors import FeishuConfigurationError
 
@@ -103,6 +105,19 @@ def test_app_config_dedicated_v2_builder_is_config_aware_only() -> None:
     assert delivery.chat_ids == ("chat_one", "chat_two")
 
 
+def test_malformed_unused_v2_batch_setting_is_deferred_until_the_dedicated_builder() -> None:
+    config = load_config(
+        environ={"APP_FEISHU_V2_WRITE_BATCH_SIZE": "invalid"},
+    )
+
+    assert config.feishu_v2_write_batch_size == "invalid"
+    with pytest.raises(FeishuConfigurationError):
+        config.build_feishu_v2_delivery_config()
+
+    valid = AppConfig.model_validate(_app_config_values(feishu_v2_write_batch_size="100"))
+    assert valid.build_feishu_v2_delivery_config().write_batch_size == 100
+
+
 @pytest.mark.parametrize(
     "field_name",
     [
@@ -114,10 +129,34 @@ def test_app_config_dedicated_v2_builder_is_config_aware_only() -> None:
     ],
 )
 def test_table_ids_are_required_and_tbl_prefixed(field_name: str) -> None:
-    with pytest.raises((ValidationError, ValueError)):
+    with pytest.raises(FeishuConfigurationError):
         FeishuV2DeliveryConfig.from_values(**_delivery_values(**{field_name: None}))
-    with pytest.raises((ValidationError, ValueError)):
+    with pytest.raises(FeishuConfigurationError):
         FeishuV2DeliveryConfig.from_values(**_delivery_values(**{field_name: "bad-id"}))
+
+
+def test_table_targets_require_five_distinct_physical_tables() -> None:
+    accepted = FeishuV2DeliveryConfig.from_values(**_delivery_values())
+    accepted_ids = tuple(
+        getattr(accepted.table_targets, field_name) for field_name in TABLE_VALUES
+    )
+    assert len(set(accepted_ids)) == 5
+
+    with pytest.raises(FeishuConfigurationError) as all_duplicate:
+        FeishuV2DeliveryConfig.from_values(
+            **_delivery_values(**{field_name: "tbl_same_target" for field_name in TABLE_VALUES})
+        )
+    assert "pairwise distinct" in str(all_duplicate.value)
+    assert "tbl_same_target" not in str(all_duplicate.value)
+
+    with pytest.raises(FeishuConfigurationError) as one_duplicate:
+        FeishuV2DeliveryConfig.from_values(
+            **_delivery_values(
+                monthly_history_table_id=TABLE_VALUES["decision_table_id"],
+            )
+        )
+    assert "pairwise distinct" in str(one_duplicate.value)
+    assert TABLE_VALUES["decision_table_id"] not in str(one_duplicate.value)
 
 
 @pytest.mark.parametrize(
@@ -127,12 +166,16 @@ def test_table_ids_are_required_and_tbl_prefixed(field_name: str) -> None:
         '{"unknown":"vew_unknown"}',
         '{"analyst":"bad_view"}',
         '{"analyst":"vew_one","analyst":"vew_two"}',
+        '{"analyst":null}',
+        '{"analyst":false}',
+        '{"analyst":123}',
+        '{"analyst":"   "}',
     ],
 )
 def test_role_view_configuration_requires_exact_json_and_vew_values(
     role_view_json: str,
 ) -> None:
-    with pytest.raises((ValidationError, ValueError)):
+    with pytest.raises(FeishuConfigurationError):
         FeishuV2DeliveryConfig.from_values(**_delivery_values(role_view_ids=role_view_json))
 
 
@@ -142,8 +185,10 @@ def test_role_view_configuration_is_optional_and_has_no_prose_fallback() -> None
     direct_mapping = FeishuV2RoleViewTargets.from_json({"analyst": "vew_analyst"})
     assert direct_mapping.analyst == "vew_analyst"
 
-    with pytest.raises(ValueError):
+    with pytest.raises(FeishuConfigurationError):
         FeishuV2RoleViewTargets.from_json("analyst=vew_analyst")
+    with pytest.raises(FeishuConfigurationError):
+        FeishuV2RoleViewTargets.from_json({"analyst": None})
 
 
 def test_chat_ids_trim_empty_values_preserve_order_and_reject_duplicates() -> None:
@@ -152,7 +197,7 @@ def test_chat_ids_trim_empty_values_preserve_order_and_reject_duplicates() -> No
     )
     assert config.chat_ids == ("first", "second", "third")
 
-    with pytest.raises((ValidationError, ValueError)):
+    with pytest.raises(FeishuConfigurationError):
         FeishuV2DeliveryConfig.from_values(**_delivery_values(chat_ids="first,first"))
 
 
@@ -162,33 +207,54 @@ def test_chat_ids_trim_empty_values_preserve_order_and_reject_duplicates() -> No
         "http://example.test/path",
         "https://user:password@example.test/path",
         "not-a-url",
+        "https://example.test:99999/path",
     ],
 )
 def test_presentation_url_is_optional_absolute_https_without_userinfo(
     presentation_url: str,
 ) -> None:
-    with pytest.raises((ValidationError, ValueError)):
+    with pytest.raises(FeishuConfigurationError):
         FeishuV2DeliveryConfig.from_values(**_delivery_values(presentation_url=presentation_url))
+
+
+def test_valid_https_presentation_url_with_valid_port_is_accepted() -> None:
+    config = FeishuV2DeliveryConfig.from_values(
+        **_delivery_values(presentation_url="https://example.test:443/feishu-v2")
+    )
+    assert config.presentation_url == "https://example.test:443/feishu-v2"
 
 
 def test_presentation_url_cannot_contain_the_shared_bitable_token() -> None:
     token = str(SHARED_VALUES["bitable_app_token"])
-    with pytest.raises((ValidationError, ValueError)) as error:
-        FeishuV2DeliveryConfig.from_values(
-            **_delivery_values(presentation_url=f"https://example.test/{token}")
-        )
-    assert token not in str(error.value)
+    encoded_once = "".join(f"%{ord(character):02X}" for character in token)
+    encoded_twice = quote(encoded_once, safe="")
+    for encoded_token in (token, encoded_once, encoded_twice):
+        for url in (
+            f"https://example.test/{encoded_token}",
+            f"https://example.test/path?token={encoded_token}",
+        ):
+            with pytest.raises(FeishuConfigurationError) as error:
+                FeishuV2DeliveryConfig.from_values(
+                    **_delivery_values(presentation_url=url)
+                )
+            assert token not in str(error.value)
+            assert token not in repr(error.value)
 
 
 def test_non_string_presentation_url_is_not_silently_treated_as_absent() -> None:
-    with pytest.raises((ValidationError, ValueError)):
+    with pytest.raises(FeishuConfigurationError):
         FeishuV2DeliveryConfig.from_values(**_delivery_values(presentation_url=123))
 
 
-@pytest.mark.parametrize("batch_size", [0, -1, 1001, True, "100"])
+@pytest.mark.parametrize("batch_size", [0, -1, 1001, True, "invalid"])
 def test_v2_batch_size_reuses_current_project_range(batch_size: object) -> None:
-    with pytest.raises((ValidationError, ValueError)):
+    with pytest.raises(FeishuConfigurationError):
         FeishuV2DeliveryConfig.from_values(**_delivery_values(write_batch_size=batch_size))
+
+
+def test_v2_batch_size_string_is_parsed_only_at_the_delivery_boundary() -> None:
+    config = FeishuV2DeliveryConfig.from_values(**_delivery_values(write_batch_size="100"))
+    assert config.write_batch_size == 100
 
 
 def test_v2_identifiers_credentials_urls_and_chats_do_not_appear_in_repr_or_errors() -> None:
@@ -220,6 +286,58 @@ def test_v2_identifiers_credentials_urls_and_chats_do_not_appear_in_repr_or_erro
     rendered_error = str(error.value)
     assert "not-a-table" not in rendered_error
     assert "secret" not in rendered_error
+    assert "not-a-table" not in repr(error.value)
+    assert "secret" not in repr(error.value)
+    assert not isinstance(error.value, ValidationError)
+    assert not hasattr(error.value, "errors")
+
+
+def test_public_v2_validation_paths_convert_structured_errors_to_sanitized_errors() -> None:
+    with pytest.raises(FeishuConfigurationError) as table_error:
+        FeishuV2TableTargets.model_validate(
+            {
+                "decision_table_id": "tbl_sensitive_value",
+                "monthly_history_table_id": "bad",
+                "subgenre_fit_table_id": "tbl_subgenre",
+                "representative_game_table_id": "tbl_representative",
+                "metric_data_quality_table_id": "tbl_quality",
+            }
+        )
+    assert "tbl_sensitive_value" not in str(table_error.value)
+    assert "tbl_sensitive_value" not in repr(table_error.value)
+    assert not isinstance(table_error.value, ValidationError)
+
+    with pytest.raises(FeishuConfigurationError) as role_error:
+        FeishuV2RoleViewTargets.model_validate({"analyst": "bad_sensitive_value"})
+    assert "bad_sensitive_value" not in str(role_error.value)
+    assert "bad_sensitive_value" not in repr(role_error.value)
+
+    with pytest.raises(FeishuConfigurationError) as delivery_error:
+        FeishuV2DeliveryConfig.model_validate(
+            {
+                "table_targets": {
+                    **TABLE_VALUES,
+                    "decision_table_id": "tbl_delivery_sensitive",
+                },
+                "role_view_targets": {"analyst": "bad_delivery_sensitive"},
+                "presentation_url": "https://example.test/delivery-sensitive",
+                "chat_ids": ("chat_delivery_sensitive",),
+                "write_batch_size": "invalid",
+                "app_id": "app_delivery_sensitive",
+                "app_secret": "secret_delivery_sensitive",
+                "bitable_app_token": "token_delivery_sensitive",
+            }
+        )
+    rendered = str(delivery_error.value) + repr(delivery_error.value)
+    for sensitive_value in (
+        "tbl_delivery_sensitive",
+        "bad_delivery_sensitive",
+        "delivery-sensitive",
+        "chat_delivery_sensitive",
+        "secret_delivery_sensitive",
+        "token_delivery_sensitive",
+    ):
+        assert sensitive_value not in rendered
 
 
 def test_v2_configuration_has_no_second_credential_or_token_key() -> None:

@@ -186,7 +186,7 @@ class AppConfig(BaseSettings):
     feishu_v2_role_view_ids: str | None = Field(default=None, repr=False)
     feishu_v2_presentation_url: str | None = Field(default=None, repr=False)
     feishu_v2_chat_ids: str | None = Field(default=None, repr=False)
-    feishu_v2_write_batch_size: int = Field(
+    feishu_v2_write_batch_size: str | int | None = Field(
         default=FEISHU_V2_WRITE_BATCH_SIZE_DEFAULT,
         repr=False,
     )
@@ -408,14 +408,18 @@ class AppConfig(BaseSettings):
                 role_view_ids=self.feishu_v2_role_view_ids,
                 presentation_url=self.feishu_v2_presentation_url,
                 chat_ids=self.feishu_v2_chat_ids,
-                write_batch_size=self.feishu_v2_write_batch_size,
+                write_batch_size=(
+                    FEISHU_V2_WRITE_BATCH_SIZE_DEFAULT
+                    if self.feishu_v2_write_batch_size is None
+                    else self.feishu_v2_write_batch_size
+                ),
                 app_id=self.feishu_app_id,
                 app_secret=self.feishu_app_secret,
                 bitable_app_token=self.feishu_bitable_app_token,
                 api_base_url=self.feishu_api_base_url,
                 timeout_seconds=self.feishu_timeout_seconds,
             )
-        except (TypeError, ValueError):
+        except (FeishuConfigurationError, TypeError, ValueError):
             raise FeishuConfigurationError("Feishu V2 delivery configuration is invalid") from None
 
     @property

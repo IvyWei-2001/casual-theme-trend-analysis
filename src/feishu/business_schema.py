@@ -11,10 +11,18 @@ from typing import Final, Literal
 from .business_contract import (
     CANONICAL_BUSINESS_TABLES,
     FEISHU_BUSINESS_CONTRACT_VERSION,
+    FeishuBusinessDeliveryContract,
     FeishuBusinessFieldSpec,
     FeishuBusinessTableSpec,
     FeishuLogicalType,
+    FeishuRecordIdentitySpec,
     build_feishu_business_delivery_contract,
+)
+from .business_contract import (
+    FEISHU_DASHBOARD_SETUP_STATUS as FEISHU_PHASE_A_DASHBOARD_SETUP_STATUS,
+)
+from .business_contract import (
+    FEISHU_NOTIFICATION_CARD_STATUS as FEISHU_PHASE_A_NOTIFICATION_CARD_STATUS,
 )
 from .errors import FeishuSchemaValidationError
 from .field_schema import FeishuDesiredField, validate_desired_schema
@@ -27,7 +35,8 @@ FeishuV2CapabilityStatus = Literal[
 ]
 
 FEISHU_V2_MANUAL_VIEW_STATUS: Final[str] = "manual_or_deferred_until_verified_contract"
-FEISHU_V2_MANUAL_DASHBOARD_STATUS: Final[str] = "manual_or_deferred_until_verified_contract"
+FEISHU_V2_MANUAL_DASHBOARD_STATUS: Final[str] = FEISHU_PHASE_A_DASHBOARD_SETUP_STATUS
+FEISHU_V2_NOTIFICATION_CARD_STATUS: Final[str] = FEISHU_PHASE_A_NOTIFICATION_CARD_STATUS
 FEISHU_V2_PRIMARY_TEXT_API_TYPE: Final[int] = 1
 
 _VERIFIED_API_TYPES: Final[Mapping[FeishuLogicalType, int]] = MappingProxyType(
@@ -117,6 +126,7 @@ class FeishuV2UnsupportedCapability:
     status: FeishuV2CapabilityStatus
     reason: str
     owning_later_phase: str
+    covered_api_support_entries: tuple[tuple[str, str], ...] = ()
 
     @property
     def capability_code(self) -> str:
@@ -130,6 +140,14 @@ class FeishuV2UnsupportedCapability:
     def owning_phase(self) -> str:
         return self.owning_later_phase
 
+    @property
+    def covered_matrix_entries(self) -> tuple[tuple[str, str], ...]:
+        return self.covered_api_support_entries
+
+    @property
+    def phase_a_api_support_entries(self) -> tuple[tuple[str, str], ...]:
+        return self.covered_api_support_entries
+
     def __repr__(self) -> str:
         return f"FeishuV2UnsupportedCapability(code={self.code!r}, status={self.status!r})"
 
@@ -142,6 +160,7 @@ class FeishuV2TableSchemaPlan:
     name: str
     record_identity: str
     technical_key_strategy: str
+    identity_specs: tuple[FeishuRecordIdentitySpec, ...]
     primary_text_binding: FeishuV2PrimaryTextBinding
     non_primary_fields: tuple[FeishuV2DesiredField, ...]
     total_field_count: int
@@ -182,6 +201,10 @@ class FeishuV2TableSchemaPlan:
         return self.technical_key_strategy
 
     @property
+    def record_identity_specs(self) -> tuple[FeishuRecordIdentitySpec, ...]:
+        return self.identity_specs
+
+    @property
     def required_primary_binding_count(self) -> int:
         return self.primary_text_binding.required_existing_primary_count
 
@@ -208,6 +231,7 @@ class FeishuV2SchemaPlan:
     stale_record_policy_summary: tuple[tuple[str, str], ...]
     manual_view_status: str
     manual_dashboard_status: str
+    notification_card_status: str
     config_accessed: bool
     credentials_accessed: bool
     network_accessed: bool
@@ -258,6 +282,14 @@ class FeishuV2SchemaPlan:
     @property
     def unsupported_capability_codes(self) -> tuple[str, ...]:
         return tuple(capability.code for capability in self.unsupported_capabilities)
+
+    @property
+    def dashboard_setup_status(self) -> str:
+        return self.manual_dashboard_status
+
+    @property
+    def notification_card_implementation_status(self) -> str:
+        return self.notification_card_status
 
     @property
     def total_supported_field_count(self) -> int:
@@ -312,7 +344,11 @@ def _build_desired_field(field: FeishuBusinessFieldSpec) -> FeishuV2DesiredField
     )
 
 
-def _build_table_plan(table: FeishuBusinessTableSpec) -> FeishuV2TableSchemaPlan:
+def _build_table_plan(
+    table: FeishuBusinessTableSpec,
+    *,
+    dashboard_status: str,
+) -> FeishuV2TableSchemaPlan:
     primary_fields = tuple(field for field in table.fields if field.is_primary_technical_key)
     if len(primary_fields) != 1 or primary_fields[0].name != "technical_key":
         raise FeishuSchemaValidationError(
@@ -329,6 +365,7 @@ def _build_table_plan(table: FeishuBusinessTableSpec) -> FeishuV2TableSchemaPlan
         name=table.name,
         record_identity=table.record_identity,
         technical_key_strategy=table.technical_key_strategy,
+        identity_specs=table.identity_specs,
         primary_text_binding=FeishuV2PrimaryTextBinding(),
         non_primary_fields=non_primary_fields,
         total_field_count=len(table.fields),
@@ -338,53 +375,83 @@ def _build_table_plan(table: FeishuBusinessTableSpec) -> FeishuV2TableSchemaPlan
         unsupported_reasons=(),
         stale_record_policy=table.stale_record_policy,
         manual_view_status=FEISHU_V2_MANUAL_VIEW_STATUS,
-        manual_dashboard_status=FEISHU_V2_MANUAL_DASHBOARD_STATUS,
+        manual_dashboard_status=dashboard_status,
     )
 
 
-def _unsupported_capabilities() -> tuple[FeishuV2UnsupportedCapability, ...]:
-    return (
-        FeishuV2UnsupportedCapability(
-            "role_views",
+FEISHU_V2_CAPABILITY_API_COVERAGE: Final[
+    Mapping[str, tuple[tuple[str, str], ...]]
+] = MappingProxyType(
+    {
+        "role_views": (
+            ("manual_or_deferred_until_verified_contract", "view creation"),
+        ),
+        "dashboards": (
+            ("manual_or_deferred_until_verified_contract", "dashboard creation"),
+            ("manual_or_deferred_until_verified_contract", "dashboard component creation"),
+        ),
+        "interactive_cards": (
+            ("reference_observed_not_yet_accepted", "interactive message sending"),
+            ("reference_observed_not_yet_accepted", "multiple chat recipients"),
+        ),
+        "field_option_colors": (
+            ("reference_observed_not_yet_accepted", "field-option color updates"),
+            ("manual_or_deferred_until_verified_contract", "automated color updates"),
+        ),
+        "multi_select_values": (
+            ("reference_observed_not_yet_accepted", "multi-select record values"),
+        ),
+        "hyperlink_values": (
+            ("reference_observed_not_yet_accepted", "hyperlink record values"),
+        ),
+        "record_deletion": (
+            ("manual_or_deferred_until_verified_contract", "record deletion"),
+        ),
+        "stale_record_deletion": (
+            ("manual_or_deferred_until_verified_contract", "stale-record deletion"),
+        ),
+    }
+)
+
+_CAPABILITY_METADATA: Final[
+    Mapping[str, tuple[FeishuV2CapabilityStatus, str, str]]
+] = MappingProxyType(
+    {
+        "role_views": (
             "manual_or_deferred",
             (
-                "Role-view IDs are optional configuration, and view creation or "
-                "updates are not verified."
+                "Role-view IDs are optional configuration, and view creation or updates "
+                "are not verified."
             ),
             "FEISHU-004 later verified view phase",
         ),
-        FeishuV2UnsupportedCapability(
-            "dashboards",
+        "dashboards": (
             "manual_or_deferred",
             "Dashboard and component APIs are not verified or planned as request payloads.",
             "FEISHU-004 later verified dashboard phase",
         ),
-        FeishuV2UnsupportedCapability(
-            "interactive_cards",
+        "interactive_cards": (
             "reference_only",
             "The notification card remains a frozen reference contract without message requests.",
             "FEISHU-004 later notification phase",
         ),
-        FeishuV2UnsupportedCapability(
-            "field_option_colors",
+        "field_option_colors": (
             "reference_observed_not_accepted",
             (
-                "Observed option colors are reference evidence and have no "
-                "accepted field-update contract."
+                "Observed option colors are reference evidence and have no accepted "
+                "field-update contract."
             ),
             "FEISHU-004 later verified field-options phase",
         ),
-        FeishuV2UnsupportedCapability(
-            "multi_select_values",
+        "multi_select_values": (
             "reference_observed_not_accepted",
             (
-                "List-valued presentation evidence remains deterministic text "
-                "until multi-select support is verified."
+                "List-valued presentation evidence remains deterministic text until "
+                "multi-select support is verified."
             ),
             "FEISHU-004 later verified value-types phase",
         ),
-        FeishuV2UnsupportedCapability(
-            "hyperlink_values",
+        "hyperlink_values": (
             "reference_observed_not_accepted",
             (
                 "Hyperlink values remain reference-observed and have no accepted "
@@ -392,27 +459,92 @@ def _unsupported_capabilities() -> tuple[FeishuV2UnsupportedCapability, ...]:
             ),
             "FEISHU-004 later verified value-types phase",
         ),
-        FeishuV2UnsupportedCapability(
-            "record_deletion",
+        "record_deletion": (
             "deferred",
             "Record deletion is outside the schema-planning boundary.",
             "FEISHU-004 later synchronization phase",
         ),
-        FeishuV2UnsupportedCapability(
-            "stale_record_deletion",
+        "stale_record_deletion": (
             "deferred",
             "Stale-record deletion remains deferred; each table keeps fail_before_write.",
             "FEISHU-004 later synchronization phase",
         ),
+    }
+)
+
+
+def _validate_capability_coverage(
+    contract: FeishuBusinessDeliveryContract,
+) -> tuple[tuple[str, str], ...]:
+    matrix = contract.api_support_matrix
+    if not isinstance(matrix, Mapping):
+        raise FeishuSchemaValidationError("Phase A API-support matrix is invalid")
+
+    expected_statuses = {
+        "already_verified_current_repository",
+        "reference_observed_not_yet_accepted",
+        "manual_or_deferred_until_verified_contract",
+    }
+    if set(matrix) != expected_statuses:
+        raise FeishuSchemaValidationError("Phase A API-support matrix categories changed")
+
+    matrix_entries: list[tuple[str, str]] = []
+    for status, entries in matrix.items():
+        if not isinstance(entries, tuple) or any(not isinstance(entry, str) for entry in entries):
+            raise FeishuSchemaValidationError("Phase A API-support matrix entries are invalid")
+        if status != "already_verified_current_repository":
+            matrix_entries.extend((status, entry) for entry in entries)
+
+    if len(matrix_entries) != len(set(matrix_entries)):
+        raise FeishuSchemaValidationError("Phase A API-support matrix entries are duplicated")
+
+    covered_entries = tuple(
+        entry
+        for code in FEISHU_V2_CAPABILITY_API_COVERAGE
+        for entry in FEISHU_V2_CAPABILITY_API_COVERAGE[code]
     )
+    if len(covered_entries) != len(set(covered_entries)):
+        raise FeishuSchemaValidationError("Phase B capability coverage is duplicated")
+    if set(covered_entries) != set(matrix_entries):
+        raise FeishuSchemaValidationError("Phase B capability coverage does not match Phase A")
+    return tuple(matrix_entries)
+
+
+def _phase_a_dashboard_status(contract: FeishuBusinessDeliveryContract) -> str:
+    statuses = tuple(dashboard.setup_status for dashboard in contract.dashboards)
+    if not statuses or len(set(statuses)) != 1:
+        raise FeishuSchemaValidationError("Phase A dashboard statuses are inconsistent")
+    return statuses[0]
+
+
+def _unsupported_capabilities(
+    contract: FeishuBusinessDeliveryContract,
+) -> tuple[FeishuV2UnsupportedCapability, ...]:
+    _validate_capability_coverage(contract)
+    capabilities: list[FeishuV2UnsupportedCapability] = []
+    for code, entries in FEISHU_V2_CAPABILITY_API_COVERAGE.items():
+        status, reason, owning_phase = _CAPABILITY_METADATA[code]
+        capabilities.append(
+            FeishuV2UnsupportedCapability(
+                code=code,
+                status=status,
+                reason=reason,
+                owning_later_phase=owning_phase,
+                covered_api_support_entries=entries,
+            )
+        )
+    return tuple(capabilities)
 
 
 def build_feishu_v2_schema_plan() -> FeishuV2SchemaPlan:
     """Build the V2 schema metadata plan from the Phase A contract only."""
 
     contract = build_feishu_business_delivery_contract()
-    tables = tuple(_build_table_plan(table) for table in contract.tables)
-    unsupported_capabilities = _unsupported_capabilities()
+    dashboard_status = _phase_a_dashboard_status(contract)
+    tables = tuple(
+        _build_table_plan(table, dashboard_status=dashboard_status) for table in contract.tables
+    )
+    unsupported_capabilities = _unsupported_capabilities(contract)
     plan = FeishuV2SchemaPlan(
         contract_version=contract.contract_version,
         tables=tables,
@@ -430,7 +562,8 @@ def build_feishu_v2_schema_plan() -> FeishuV2SchemaPlan:
             (table.key, table.stale_record_policy) for table in tables
         ),
         manual_view_status=FEISHU_V2_MANUAL_VIEW_STATUS,
-        manual_dashboard_status=FEISHU_V2_MANUAL_DASHBOARD_STATUS,
+        manual_dashboard_status=dashboard_status,
+        notification_card_status=contract.notification_card.implementation_status,
         config_accessed=False,
         credentials_accessed=False,
         network_accessed=False,
@@ -447,6 +580,7 @@ def validate_feishu_v2_schema_plan(plan: FeishuV2SchemaPlan) -> FeishuV2SchemaPl
     if not isinstance(plan, FeishuV2SchemaPlan):
         raise FeishuSchemaValidationError("plan must be a FeishuV2SchemaPlan")
     contract = build_feishu_business_delivery_contract()
+    phase_a_dashboard_status = _phase_a_dashboard_status(contract)
     if plan.contract_version != FEISHU_BUSINESS_CONTRACT_VERSION:
         raise FeishuSchemaValidationError("V2 schema plan contract version changed")
     if not isinstance(plan.tables, tuple):
@@ -467,6 +601,10 @@ def validate_feishu_v2_schema_plan(plan: FeishuV2SchemaPlan) -> FeishuV2SchemaPl
         ):
             raise FeishuSchemaValidationError(
                 f"primary-key contract changed for {planned_table.key}"
+            )
+        if planned_table.identity_specs != expected_table.identity_specs:
+            raise FeishuSchemaValidationError(
+                f"identity specifications changed for {planned_table.key}"
             )
         if planned_table.stale_record_policy != expected_table.stale_record_policy:
             raise FeishuSchemaValidationError(
@@ -501,7 +639,7 @@ def validate_feishu_v2_schema_plan(plan: FeishuV2SchemaPlan) -> FeishuV2SchemaPl
             )
         if (
             planned_table.manual_view_status != FEISHU_V2_MANUAL_VIEW_STATUS
-            or planned_table.manual_dashboard_status != FEISHU_V2_MANUAL_DASHBOARD_STATUS
+            or planned_table.manual_dashboard_status != phase_a_dashboard_status
         ):
             raise FeishuSchemaValidationError(
                 f"manual presentation status changed for {planned_table.key}"
@@ -516,7 +654,7 @@ def validate_feishu_v2_schema_plan(plan: FeishuV2SchemaPlan) -> FeishuV2SchemaPl
             if field.ui_type is not None:
                 raise FeishuSchemaValidationError(f"ui_type must be omitted for {field.name}")
 
-    expected_capabilities = _unsupported_capabilities()
+    expected_capabilities = _unsupported_capabilities(contract)
     if plan.unsupported_capabilities != expected_capabilities:
         raise FeishuSchemaValidationError("unsupported capability contract changed")
     if plan.stale_record_policy_summary != tuple(
@@ -525,8 +663,14 @@ def validate_feishu_v2_schema_plan(plan: FeishuV2SchemaPlan) -> FeishuV2SchemaPl
         raise FeishuSchemaValidationError("stale-record policy summary is inconsistent")
     if plan.manual_view_status != FEISHU_V2_MANUAL_VIEW_STATUS:
         raise FeishuSchemaValidationError("manual view status changed")
-    if plan.manual_dashboard_status != FEISHU_V2_MANUAL_DASHBOARD_STATUS:
+    if plan.manual_dashboard_status != phase_a_dashboard_status:
         raise FeishuSchemaValidationError("manual dashboard status changed")
+    if phase_a_dashboard_status != FEISHU_V2_MANUAL_DASHBOARD_STATUS:
+        raise FeishuSchemaValidationError("dashboard status is not Phase A")
+    if plan.notification_card_status != contract.notification_card.implementation_status:
+        raise FeishuSchemaValidationError("notification card status changed")
+    if plan.notification_card_status != FEISHU_V2_NOTIFICATION_CARD_STATUS:
+        raise FeishuSchemaValidationError("notification card status is not Phase A")
 
     expected_logical_count = sum(table.total_field_count for table in plan.tables)
     expected_primary_count = sum(table.required_primary_binding_count for table in plan.tables)
@@ -572,6 +716,7 @@ def format_feishu_v2_schema_plan_only(plan: FeishuV2SchemaPlan | None = None) ->
             f"total_non_primary_field_count={resolved_plan.total_non_primary_field_count}",
             f"total_supported_non_primary_field_count={resolved_plan.total_supported_non_primary_field_count}",
             f"total_unsupported_schema_field_count={resolved_plan.total_unsupported_schema_field_count}",
+            f"unsupported_capability_count={resolved_plan.unsupported_capability_count}",
             "config_accessed=false",
             "credentials_accessed=false",
             "network_accessed=false",
@@ -580,6 +725,22 @@ def format_feishu_v2_schema_plan_only(plan: FeishuV2SchemaPlan | None = None) ->
             "runtime_target_identifiers_present=false",
             "canonical_table_keys=" + ",".join(table.key for table in resolved_plan.tables),
             "unsupported_capability_codes=" + ",".join(resolved_plan.unsupported_capability_codes),
+            *(
+                line
+                for table in resolved_plan.tables
+                for line in (
+                    f"table_{table.key}_logical_field_count={table.total_field_count}",
+                    f"table_{table.key}_non_primary_field_count={table.non_primary_field_count}",
+                )
+            ),
+            "stale_record_policy_summary="
+            + ",".join(
+                f"{table_key}:{policy}"
+                for table_key, policy in resolved_plan.stale_record_policy_summary
+            ),
+            f"manual_view_status={resolved_plan.manual_view_status}",
+            f"dashboard_setup_status={resolved_plan.dashboard_setup_status}",
+            f"notification_card_implementation_status={resolved_plan.notification_card_implementation_status}",
         )
     )
 
@@ -587,6 +748,8 @@ def format_feishu_v2_schema_plan_only(plan: FeishuV2SchemaPlan | None = None) ->
 __all__ = [
     "FEISHU_V2_MANUAL_DASHBOARD_STATUS",
     "FEISHU_V2_MANUAL_VIEW_STATUS",
+    "FEISHU_V2_NOTIFICATION_CARD_STATUS",
+    "FEISHU_V2_CAPABILITY_API_COVERAGE",
     "FeishuV2DesiredField",
     "FeishuV2PrimaryTextBinding",
     "FeishuV2SchemaPlan",

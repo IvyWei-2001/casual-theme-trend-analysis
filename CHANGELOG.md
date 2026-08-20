@@ -21,6 +21,13 @@
   credentials and performs no network, DuckDB, Parquet, or file operation.
   Views, dashboards, option colors, cards, synchronization, deletion, and
   automation remain unimplemented or deferred; AUTOMATION-001 remains paused.
+- Hardened the FEISHU-004 Phase B local boundary without adding live delivery:
+  public configuration errors are sanitized, physical table targets are
+  pairwise distinct, explicit role-view nulls and encoded-token URLs are
+  rejected, V2 validation is deferred until the dedicated builder, and the
+  schema plan now derives capability coverage, exact Phase A statuses, identity
+  specs, stale policy, and sanitized per-table reporting from the Phase A
+  registry.
 - DECISION-001 trailing dimension and representative evidence now accepts
   structurally valid pre-target rows for historical-only themes without
   expanding the target decision population. Target-month orphan themes,

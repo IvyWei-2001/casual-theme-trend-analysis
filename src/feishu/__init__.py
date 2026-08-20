@@ -85,8 +85,10 @@ from .business_contract import (
     validate_feishu_business_delivery_contract,
 )
 from .business_schema import (
+    FEISHU_V2_CAPABILITY_API_COVERAGE,
     FEISHU_V2_MANUAL_DASHBOARD_STATUS,
     FEISHU_V2_MANUAL_VIEW_STATUS,
+    FEISHU_V2_NOTIFICATION_CARD_STATUS,
     FeishuV2DesiredField,
     FeishuV2PrimaryTextBinding,
     FeishuV2SchemaPlan,
@@ -289,8 +291,10 @@ __all__ = [
     "FeishuStaleManagedRecordError",
     "FeishuSyncIntegrityError",
     "FeishuTimeoutError",
+    "FEISHU_V2_CAPABILITY_API_COVERAGE",
     "FEISHU_V2_MANUAL_DASHBOARD_STATUS",
     "FEISHU_V2_MANUAL_VIEW_STATUS",
+    "FEISHU_V2_NOTIFICATION_CARD_STATUS",
     "FEISHU_V2_ROLE_VIEW_KEYS",
     "FEISHU_V2_TABLE_TARGET_FIELDS",
     "FEISHU_V2_WRITE_BATCH_SIZE_DEFAULT",

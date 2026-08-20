@@ -34,6 +34,28 @@ def test_plan_feishu_v2_plan_only_is_sanitized_and_side_effect_free(
     assert "total_non_primary_field_count=186" in captured.out
     assert "total_supported_non_primary_field_count=186" in captured.out
     assert "total_unsupported_schema_field_count=0" in captured.out
+    assert "unsupported_capability_count=8" in captured.out
+    assert "table_theme_decision_overview_logical_field_count=32" in captured.out
+    assert "table_theme_decision_overview_non_primary_field_count=31" in captured.out
+    assert "table_theme_monthly_history_logical_field_count=80" in captured.out
+    assert "table_theme_monthly_history_non_primary_field_count=79" in captured.out
+    assert "table_theme_subgenre_fit_logical_field_count=26" in captured.out
+    assert "table_theme_subgenre_fit_non_primary_field_count=25" in captured.out
+    assert "table_representative_game_evidence_logical_field_count=30" in captured.out
+    assert "table_representative_game_evidence_non_primary_field_count=29" in captured.out
+    assert "table_metric_definitions_data_quality_logical_field_count=23" in captured.out
+    assert "table_metric_definitions_data_quality_non_primary_field_count=22" in captured.out
+    assert (
+        "stale_record_policy_summary=theme_decision_overview:fail_before_write,"
+        "theme_monthly_history:fail_before_write,theme_subgenre_fit:fail_before_write,"
+        "representative_game_evidence:fail_before_write,"
+        "metric_definitions_data_quality:fail_before_write" in captured.out
+    )
+    assert "dashboard_setup_status=manual_setup_until_verified_api_contract" in captured.out
+    assert (
+        "notification_card_implementation_status=reference_pattern_not_yet_implemented"
+        in captured.out
+    )
     assert (
         "canonical_table_keys=theme_decision_overview,theme_monthly_history,"
         "theme_subgenre_fit,representative_game_evidence,"
