@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Added FEISHU-004 Phase A contract version `FEISHU004_V1`: five canonical
+  presentation tables, four manual/deferred dashboard contracts, five role
+  views, one reference-only monthly notification-card contract, future
+  multi-table configuration names, and an immutable API-support matrix. Phase
+  A freezes the delivery contract only; no live Feishu operation, HTTP request,
+  storage change, automation, or workflow is implemented. The supplied
+  daily-newgames-fetcher is a reference implementation for delivery patterns
+  only. DECISION-001 is marked completed and real-environment accepted, and
+  AUTOMATION-001 remains paused.
 - DECISION-001 trailing dimension and representative evidence now accepts
   structurally valid pre-target rows for historical-only themes without
   expanding the target decision population. Target-month orphan themes,

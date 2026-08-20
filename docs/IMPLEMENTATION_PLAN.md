@@ -106,7 +106,7 @@ Future `collect-month` reuses its already selected market rows without a second
 request or historical recalculation.
 
 ### 7. DECISION-001 - recommendation, risk, confidence, category fit, and
-migration evidence (current issue; Phase B)
+migration evidence (completed and real-environment accepted)
 
 Phase A freezes policy version `DECISION001_V1` and implements the pure typed
 calculation layer over existing normalized AGG-002, MODEL-002, BACKTEST-001,
@@ -126,19 +126,26 @@ validates the completed natural month before configuration/logging and makes
 no database or file access. `--skip-export` verifies DuckDB and writes no
 decision Parquet. Business-facing metric wording for this issue is
 `observable Revenue (USD)`; `revenue_absolute` remains the technical source
-field. Development uses temporary data only; no real-environment acceptance,
-FEISHU-004, or AUTOMATION-001 is included.
+field. DECISION-001 is now marked completed and real-environment accepted at
+the recorded project boundary.
 
-### 8. FEISHU-004 - business tables, role views, and dashboards
+### 8. FEISHU-004 - business tables, role views, and dashboards (current issue; Phase A)
 
-Implement the accepted V2 business tables and role-specific dashboards only
-after V2 metrics and backtests are accepted. Tables remain the drill-down and
-evidence layer; dashboards remain presentation surfaces.
+Phase A freezes the `FEISHU004_V1` business-delivery contract in
+[`FEISHU_V2.md`](FEISHU_V2.md) and a pure immutable registry. It defines five
+business tables, four dashboard contracts, five role views, one monthly
+notification-card contract, future multi-table configuration names, and an
+API-support matrix. DuckDB remains the source of truth; Feishu remains a
+presentation and collaboration surface. No live Feishu operation is
+implemented by Phase A: no authentication, provisioning, inspection,
+synchronization, messaging, view/dashboard creation, or HTTP request is in
+scope. The supplied daily-newgames-fetcher is a reference implementation for
+delivery patterns only.
 
 ### 9. AUTOMATION-001 - monthly automated execution after V2 acceptance
 
 Automate the accepted monthly workflow only after FEISHU-004 and
-cross-functional acceptance. AUTOMATION-001 is intentionally paused until
+cross-functional acceptance. AUTOMATION-001 remains intentionally paused until
 those gates are complete.
 
 ## Contract and scope rules

@@ -1,7 +1,7 @@
 # Current System
 
 This document records the audited state of the repository as of
-DECISION-001 Phase B.
+FEISHU-004 Phase A.
 It distinguishes implemented and accepted technical behavior from the
 future V2 decision product. The descriptions below are based on the current
 merged implementation, not the original scaffold roadmap.
@@ -169,9 +169,9 @@ backup, or real export operation is included. MONETIZATION-001 does not change
 AGG, MODEL-002, or BACKTEST-001 results, and BACKTEST-001 is not described as
 controlling for true monetization type.
 
-## DECISION-001 Phase A and Phase B implementation status
+## DECISION-001 completed and real-environment accepted
 
-DECISION-001 is the current issue. Phase A adds the pure typed modules
+DECISION-001 Phase A adds the pure typed modules
 `src/analysis/decision_models.py` and `src/analysis/decision_v1.py`, plus the
 authoritative [`DECISION_V1.md`](DECISION_V1.md) policy document and focused
 synthetic contract tests. Policy version `DECISION001_V1` maps accepted
@@ -190,7 +190,7 @@ technical source field. Observable Revenue limitations remain explicit even
 with complete field coverage.
 
 Phase A did not add schema or database tables, repository readers/writers,
-Parquet exports, or a CLI. Phase B now adds schema version 9 persistence and exactly five
+Parquet exports, or a CLI. Phase B adds schema version 9 persistence and exactly five
 DECISION-001 tables, typed deterministic readers, atomic exact-target-month
 replacement, a stored-evidence-only workflow, the `decide-themes` CLI, and
 five complete deterministic ZSTD Parquet exports. The Phase B workflow reads
@@ -203,10 +203,27 @@ Plan-only runs before configuration and logging, opens no database, creates no
 files, and constructs no external client. `--skip-export` commits and
 verifies DuckDB rows but writes no decision Parquet. DuckDB is the source of
 truth. Development validation uses synthetic models, fake repositories,
-temporary DuckDB, and temporary Parquet only. No Sensor Tower, metadata,
-Custom Fields, Feishu, HTTP, production database, automation, push, or PR
-operation is part of this phase. DECISION-001 has not been real-environment
-accepted; FEISHU-004 and AUTOMATION-001 remain later work.
+temporary DuckDB, and temporary Parquet only. DECISION-001 is marked completed
+and real-environment accepted at the recorded project boundary. FEISHU-004 and
+AUTOMATION-001 remain later delivery work.
+
+## FEISHU-004 Phase A delivery-contract status
+
+FEISHU-004 Phase A freezes contract version `FEISHU004_V1` in
+[`FEISHU_V2.md`](FEISHU_V2.md) and `src/feishu/business_contract.py`. The
+registry covers the five canonical business tables, four manual/deferred
+dashboard contracts, five role-view contracts, one reference-only monthly
+notification card, future multi-table configuration names, and the verified
+versus deferred API-support matrix.
+
+Phase A freezes the delivery contract only. No live Feishu operation is
+implemented: there is no authentication, field provisioning or update, record
+inspection or synchronization, group-message sending, view/dashboard
+creation, option-color update, CLI command, runtime AppConfig field, workflow,
+HTTP request, DuckDB access, or Parquet access. DuckDB remains the source of
+truth, and Feishu remains a presentation and collaboration surface. The
+supplied daily-newgames-fetcher is a reference implementation for delivery
+patterns only. AUTOMATION-001 remains paused.
 
 ## Confirmed metric terminology
 
@@ -223,10 +240,11 @@ backtesting.
 
 ## Not yet implemented
 
-The following V2 capabilities are not yet implemented:
+The following V2 capabilities are not yet implemented as live operations:
 
-- DECISION-001 Feishu projection;
-- final business tables and dashboards;
+- FEISHU-004 live Feishu projection, table synchronization, role views, and
+  dashboards (the Phase A contract is frozen; setup remains manual/deferred);
+- the monthly notification-card implementation;
 - automation.
 
 The current six-month MVP is not the final business product. In particular,

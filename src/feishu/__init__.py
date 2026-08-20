@@ -1,5 +1,27 @@
 """Secret-safe Feishu schema, inspection, and synchronization boundaries."""
 
+from .business_contract import (
+    ALLOWED_FEISHU_SOURCE_TABLES,
+    API_SUPPORT_MATRIX,
+    CANONICAL_BUSINESS_TABLES,
+    CANONICAL_DASHBOARD_NAMES,
+    CANONICAL_NOTIFICATION_CARD_KEY,
+    CANONICAL_ROLE_KEYS,
+    FEISHU_BUSINESS_CONTRACT_VERSION,
+    FEISHU_DASHBOARD_SETUP_STATUS,
+    FEISHU_NOTIFICATION_CARD_STATUS,
+    FEISHU_OPERATIONAL_WRITE_BATCH_SIZE,
+    FeishuBusinessDeliveryContract,
+    FeishuBusinessFieldSpec,
+    FeishuBusinessTableSpec,
+    FeishuConfigurationKeyKind,
+    FeishuConfigurationKeySpec,
+    FeishuDashboardSpec,
+    FeishuNotificationCardSpec,
+    FeishuRoleViewSpec,
+    build_feishu_business_delivery_contract,
+    validate_feishu_business_delivery_contract,
+)
 from .client import FeishuClient
 from .errors import (
     FeishuAPIError,
@@ -66,6 +88,26 @@ from .synchronization import (
 )
 
 __all__ = [
+    "ALLOWED_FEISHU_SOURCE_TABLES",
+    "API_SUPPORT_MATRIX",
+    "CANONICAL_BUSINESS_TABLES",
+    "CANONICAL_DASHBOARD_NAMES",
+    "CANONICAL_NOTIFICATION_CARD_KEY",
+    "CANONICAL_ROLE_KEYS",
+    "FEISHU_BUSINESS_CONTRACT_VERSION",
+    "FEISHU_DASHBOARD_SETUP_STATUS",
+    "FEISHU_NOTIFICATION_CARD_STATUS",
+    "FEISHU_OPERATIONAL_WRITE_BATCH_SIZE",
+    "FeishuBusinessDeliveryContract",
+    "FeishuBusinessFieldSpec",
+    "FeishuBusinessTableSpec",
+    "FeishuConfigurationKeyKind",
+    "FeishuConfigurationKeySpec",
+    "FeishuDashboardSpec",
+    "FeishuNotificationCardSpec",
+    "FeishuRoleViewSpec",
+    "build_feishu_business_delivery_contract",
+    "validate_feishu_business_delivery_contract",
     "FeishuAccessToken",
     "FeishuAPIError",
     "FeishuAuthenticationError",
