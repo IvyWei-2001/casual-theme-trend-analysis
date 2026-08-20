@@ -54,6 +54,18 @@ type FeishuConfigurationSensitivity = Literal[
     "non_secret_configuration",
 ]
 type FeishuSortDirection = Literal["ascending", "descending"]
+type FeishuNullPlacement = Literal["first", "last", "not_applicable"]
+type FeishuSortValueDomain = Literal[
+    "native",
+    "record_type",
+    "recommendation",
+    "confidence",
+    "risk_severity",
+    "launch_horizon",
+    "category_fit_state",
+    "list_text",
+]
+type FeishuParameterValue = str | int | bool
 type FeishuJoinType = Literal["left"]
 
 FEISHU_COUNT_FORMATTER = "0"
@@ -79,14 +91,29 @@ CATEGORY_FIT_STATE_DISPLAY_ORDER: tuple[str, ...] = (
     "observed_fit",
     "insufficient_evidence",
 )
+SUBGENRE_RECORD_TYPE_DISPLAY_ORDER: tuple[str, ...] = (
+    "category_fit",
+    "migration_hypothesis",
+)
+QUALITY_RECORD_TYPE_DISPLAY_ORDER: tuple[str, ...] = (
+    "metric_definition",
+    "data_quality_status",
+)
+NATIVE_VALUE_ORDER = "native_value_order"
+SUBGENRE_RECORD_TYPE_ORDER_REFERENCE = "subgenre_record_type_display_order"
+QUALITY_RECORD_TYPE_ORDER_REFERENCE = "quality_record_type_display_order"
 
 FEISHU_RECOMMENDATION_DISPLAY_ORDER = RECOMMENDATION_DISPLAY_ORDER
 FEISHU_CONFIDENCE_DISPLAY_ORDER = CONFIDENCE_DISPLAY_ORDER
 FEISHU_RISK_SEVERITY_DISPLAY_ORDER = RISK_SEVERITY_DISPLAY_ORDER
 FEISHU_LAUNCH_HORIZON_DISPLAY_ORDER = LAUNCH_HORIZON_DISPLAY_ORDER
 FEISHU_CATEGORY_FIT_STATE_DISPLAY_ORDER = CATEGORY_FIT_STATE_DISPLAY_ORDER
+FEISHU_SUBGENRE_RECORD_TYPE_DISPLAY_ORDER = SUBGENRE_RECORD_TYPE_DISPLAY_ORDER
+FEISHU_QUALITY_RECORD_TYPE_DISPLAY_ORDER = QUALITY_RECORD_TYPE_DISPLAY_ORDER
+FEISHU_NATIVE_VALUE_ORDER = NATIVE_VALUE_ORDER
 
 FEISHU_PRESENTATION_METADATA_SOURCE_TABLE = "feishu_metric_definition_registry"
+FEISHU_PRESENTATION_CONFIGURATION_SOURCE_TABLE = "feishu_presentation_configuration"
 
 # These are the only accepted persisted typed tables that the Phase A business
 # projection may reference.  Raw Sensor Tower tables and API response shapes
@@ -192,6 +219,14 @@ MIGRATION_HYPOTHESIS_IDENTITY_FIELDS: tuple[str, ...] = (
     "validated_source_game_subgenre",
     "target_observed_game_subgenre",
 )
+CATEGORY_FIT_RECORD_IDENTITY_FIELDS: tuple[str, ...] = (
+    "record_type",
+    *CATEGORY_FIT_IDENTITY_FIELDS,
+)
+MIGRATION_HYPOTHESIS_RECORD_IDENTITY_FIELDS: tuple[str, ...] = (
+    "record_type",
+    *MIGRATION_HYPOTHESIS_IDENTITY_FIELDS,
+)
 METRIC_DEFINITION_IDENTITY_FIELDS: tuple[str, ...] = (
     "record_type",
     "metric_code",
@@ -260,7 +295,9 @@ _BANNED_RAW_SOURCE_TOKENS = (
 
 FEISHU_ALLOWED_ORDER_REFERENCES: frozenset[str] = frozenset(
     {
-        "lexical_ascending",
+        NATIVE_VALUE_ORDER,
+        SUBGENRE_RECORD_TYPE_ORDER_REFERENCE,
+        QUALITY_RECORD_TYPE_ORDER_REFERENCE,
         "recommendation_display_order",
         "confidence_display_order",
         "risk_severity_display_order",
@@ -284,6 +321,8 @@ _DERIVATION_CODES_BY_FIELD: Mapping[str, str] = MappingProxyType(
         "t_plus_3_reason": "launch_window_reason_by_horizon",
         "risk_codes": "risk_code_tuple_serialization",
         "risk_severities": "risk_severity_tuple_serialization",
+        "highest_risk_severity": "highest_risk_severity_from_child_risks",
+        "high_severity_risk_count": "high_severity_risk_count_from_child_risks",
         "source_policy_references": "source_policy_reference_tuple_serialization",
         "is_latest_month": "latest_month_flag_from_period_identity",
         "record_type": "frozen_record_type_literal",
@@ -329,6 +368,8 @@ class FeishuBusinessFieldSourceSpec:
     source_field: str | None = None
     derivation_code: str | None = None
     derivation_description: str | None = None
+    source_fields: tuple[str, ...] = ()
+    parameters: tuple[tuple[str, FeishuParameterValue], ...] = ()
 
     @property
     def source_definition(self) -> str:
@@ -349,8 +390,9 @@ class FeishuSortSpec:
     """One deterministic field plus its frozen order reference."""
 
     field_name: str
-    order_reference: str = "lexical_ascending"
+    order_reference: str = NATIVE_VALUE_ORDER
     direction: FeishuSortDirection = "ascending"
+    null_placement: FeishuNullPlacement = "not_applicable"
 
 
 @dataclass(frozen=True, slots=True)
@@ -384,6 +426,8 @@ class FeishuMetricDefinitionSpec:
     unit: str
     null_meaning: str
     known_limitation: str
+    definition: str
+    role_visibility: tuple[str, ...]
 
     @property
     def source_table(self) -> str:
@@ -420,14 +464,26 @@ FEISHU_SOURCE_MODEL_REGISTRY: Mapping[str, type[Any]] = MappingProxyType(
 
 
 @dataclass(frozen=True, slots=True)
+class FeishuQualityStatusRuleSpec:
+    """One machine-readable status predicate for stored quality evidence."""
+
+    status: str
+    predicate: str
+
+
+@dataclass(frozen=True, slots=True)
 class FeishuDataQualityStatusSpec:
     """One exact deterministic monthly data-quality status specification."""
 
     quality_code: str
     source_table: str
     source_fields: tuple[str, ...]
+    affected_source_or_metric: str
     expected_count_source_field: str
     observed_count_source_field: str
+    count_bounds_rule: str
+    coverage_rule: str
+    status_rules: tuple[FeishuQualityStatusRuleSpec, ...]
     coverage_derivation_code: str
     status_derivation_code: str
     inspected_timestamp_source_field: str
@@ -452,66 +508,141 @@ class FeishuDataQualityStatusSpec:
         return FEISHU_DATA_QUALITY_STATUS_VALUES
 
 
-FEISHU_METRIC_DEFINITION_SPECS: tuple[FeishuMetricDefinitionSpec, ...] = (
-    FeishuMetricDefinitionSpec(
-        metric_code="snapshot_count",
-        business_label="Monthly selected sample count",
-        technical_source_table="monthly_market_totals",
-        technical_source_fields=("snapshot_count",),
-        policy_or_contract_version="FEISHU004_V1",
-        unit="count",
-        null_meaning="NULL means the monthly population was not observed.",
-        known_limitation="The selected WW Puzzle/Tabletop sample may contain fewer than the 1000-row cap.",
-    ),
-    FeishuMetricDefinitionSpec(
-        metric_code="theme_present_count",
-        business_label="Theme classification coverage count",
-        technical_source_table="monthly_market_totals",
-        technical_source_fields=("theme_present_count",),
-        policy_or_contract_version="FEISHU004_V1",
-        unit="count",
-        null_meaning="NULL means the monthly population was not observed.",
-        known_limitation="Coverage is relative to the actual stored monthly sample.",
-    ),
-    FeishuMetricDefinitionSpec(
-        metric_code="metadata_coverage_count",
-        business_label="Metadata coverage count",
-        technical_source_table="monthly_market_totals",
-        technical_source_fields=("metadata_coverage_count",),
-        policy_or_contract_version="FEISHU004_V1",
-        unit="count",
-        null_meaning="NULL means the monthly population was not observed.",
-        known_limitation="Metadata coverage is not a claim that every source field is complete.",
-    ),
-    FeishuMetricDefinitionSpec(
-        metric_code="units_absolute_coverage_count",
-        business_label="Downloads coverage count",
-        technical_source_table="monthly_market_totals",
-        technical_source_fields=("units_absolute_coverage_count",),
-        policy_or_contract_version="FEISHU004_V1",
-        unit="count",
-        null_meaning="NULL means Downloads evidence was unavailable.",
-        known_limitation="Downloads means the accepted units_absolute source measure.",
-    ),
-    FeishuMetricDefinitionSpec(
-        metric_code="revenue_absolute_coverage_count",
-        business_label="Observable Revenue (USD) coverage count",
-        technical_source_table="monthly_market_totals",
-        technical_source_fields=("revenue_absolute_coverage_count",),
-        policy_or_contract_version="FEISHU004_V1",
-        unit="count",
-        null_meaning="NULL means observable Revenue evidence was unavailable.",
-        known_limitation="Observable Revenue (USD) is incomplete third-party-platform evidence.",
-    ),
+@dataclass(frozen=True, slots=True)
+class FeishuRecordIdentitySpec:
+    """One exact identity for a table or one of its record types."""
+
+    identity_fields: tuple[str, ...]
+    record_type: str | None = None
+
+    @property
+    def fields(self) -> tuple[str, ...]:
+        """Compatibility alias for the exact identity field tuple."""
+
+        return self.identity_fields
+
+
+def _metric_definition(
+    metric_code: str,
+    business_label: str,
+    technical_source_table: str,
+    technical_source_fields: tuple[str, ...],
+    unit: str,
+    definition: str,
+    role_visibility: tuple[str, ...],
+    null_meaning: str = "NULL means the accepted source evidence is unavailable.",
+    known_limitation: str = "The metric is descriptive evidence and not a forecast or investment score.",
+) -> FeishuMetricDefinitionSpec:
+    return FeishuMetricDefinitionSpec(
+        metric_code=metric_code,
+        business_label=business_label,
+        technical_source_table=technical_source_table,
+        technical_source_fields=technical_source_fields,
+        policy_or_contract_version=FEISHU_BUSINESS_CONTRACT_VERSION,
+        unit=unit,
+        null_meaning=null_meaning,
+        known_limitation=known_limitation,
+        definition=definition,
+        role_visibility=role_visibility,
+    )
+
+
+FEISHU_REQUIRED_METRIC_CODES: tuple[str, ...] = (
+    "recommendation",
+    "confidence",
+    "market_size_band",
+    "growth_quality_state",
+    "competitive_structure_risk_band",
+    "category_fit_summary",
+    "launch_window_evidence_state",
+    "risk_code",
+    "risk_severity",
+    "product_count",
+    "product_share",
+    "downloads_sum",
+    "downloads_share",
+    "observable_revenue_usd_sum",
+    "observable_revenue_share",
+    "downloads_product_hhi",
+    "observable_revenue_product_hhi",
+    "publisher_product_hhi",
+    "market_new_entry_share",
+    "top_500_turnover_rate",
+    "downloads_top_10_positive_contribution_share",
+    "observable_revenue_top_10_positive_contribution_share",
+    "lifecycle_stage",
+    "stability_band_12m",
+    "downloads_seasonality_amplitude",
+    "observable_revenue_seasonality_amplitude",
+    "legacy_6m_momentum_score",
+    "snapshot_count",
+    "theme_present_count",
+    "metadata_coverage_count",
+    "units_absolute_coverage_count",
+    "revenue_absolute_coverage_count",
 )
+
+FEISHU_METRIC_DEFINITION_SPECS: tuple[FeishuMetricDefinitionSpec, ...] = (
+    _metric_definition("recommendation", "Recommendation", "theme_decision_summaries", ("recommendation",), "enum", "Stored DECISION-001 recommendation label.", ("executive_publishing", "operations")),
+    _metric_definition("confidence", "Confidence", "theme_decision_summaries", ("confidence",), "enum", "Stored DECISION-001 confidence label.", ("executive_publishing", "operations", "analyst")),
+    _metric_definition("market_size_band", "Market size band", "theme_decision_summaries", ("market_size_band",), "enum", "Stored market-size evidence band.", ("executive_publishing", "analyst")),
+    _metric_definition("growth_quality_state", "Growth quality state", "theme_decision_summaries", ("growth_quality_state",), "enum", "Stored growth-quality evidence state.", ("executive_publishing", "market_intelligence", "analyst")),
+    _metric_definition("competitive_structure_risk_band", "Competitive structure risk band", "theme_decision_summaries", ("competitive_structure_risk_band",), "enum", "Stored competitive-structure risk band.", ("executive_publishing", "operations", "analyst")),
+    _metric_definition("category_fit_summary", "Category fit summary", "theme_decision_summaries", ("category_fit_summary",), "text", "Stored category-fit summary from accepted decision evidence.", ("executive_publishing", "product_rd", "analyst")),
+    _metric_definition("launch_window_evidence_state", "Launch-window evidence state", "theme_launch_window_assessments", ("evidence_state",), "enum", "Stored non-forecast evidence state for an accepted horizon row.", ("executive_publishing", "operations")),
+    _metric_definition("risk_code", "Risk code", "theme_decision_risks", ("risk_code",), "enum", "Stored normalized theme/month risk code.", ("executive_publishing", "operations", "analyst")),
+    _metric_definition("risk_severity", "Risk severity", "theme_decision_risks", ("severity",), "enum", "Stored normalized theme/month risk severity.", ("executive_publishing", "operations", "analyst")),
+    _metric_definition("product_count", "Product count", "theme_monthly_metrics", ("product_count",), "count", "Count of products in the accepted theme/month population.", ("market_intelligence", "executive_publishing")),
+    _metric_definition("product_share", "Product share", "theme_monthly_metrics", ("product_share",), "ratio", "Theme product count divided by the accepted monthly sample count.", ("market_intelligence", "executive_publishing")),
+    _metric_definition("downloads_sum", "Downloads", "theme_market_structure_metrics", ("downloads_sum",), "Downloads", "Sum of covered units_absolute values, business-labeled Downloads.", ("market_intelligence", "executive_publishing")),
+    _metric_definition("downloads_share", "Downloads share", "theme_market_structure_metrics", ("downloads_share",), "ratio", "Theme Downloads divided by the compatible monthly Downloads total.", ("market_intelligence", "executive_publishing")),
+    _metric_definition("observable_revenue_usd_sum", "Observable Revenue (USD)", "theme_market_structure_metrics", ("revenue_usd_sum",), "USD", "Sum of covered revenue_usd values, labeled observable Revenue (USD).", ("market_intelligence", "executive_publishing"), known_limitation="Incomplete third-party-platform observable Revenue evidence; not total revenue."),
+    _metric_definition("observable_revenue_share", "Observable Revenue share", "theme_market_structure_metrics", ("revenue_usd_share",), "ratio", "Theme observable Revenue divided by the compatible monthly observable-Revenue total.", ("market_intelligence", "executive_publishing"), known_limitation="Not a total-revenue or monetization-type share."),
+    _metric_definition("downloads_product_hhi", "Downloads product HHI", "theme_market_structure_metrics", ("downloads_product_hhi",), "ratio", "Herfindahl-Hirschman concentration measure over product Downloads shares.", ("market_intelligence", "analyst")),
+    _metric_definition("observable_revenue_product_hhi", "Observable Revenue product HHI", "theme_market_structure_metrics", ("revenue_usd_product_hhi",), "ratio", "Herfindahl-Hirschman concentration measure over product observable-Revenue shares.", ("market_intelligence", "analyst")),
+    _metric_definition("publisher_product_hhi", "Publisher product HHI", "theme_market_structure_metrics", ("publisher_product_hhi",), "ratio", "Herfindahl-Hirschman concentration measure over publisher product shares.", ("market_intelligence", "analyst")),
+    _metric_definition("market_new_entry_share", "Market new-entry share", "theme_growth_source_metrics", ("market_new_entry_share",), "ratio", "Share of current theme products that entered the stored market population.", ("market_intelligence", "analyst")),
+    _metric_definition("top_500_turnover_rate", "Top-500 turnover rate", "theme_growth_source_metrics", ("top_500_turnover_rate",), "ratio", "Turnover rate for the accepted Top-500 evidence window.", ("market_intelligence", "analyst")),
+    _metric_definition("downloads_top_10_positive_contribution_share", "Downloads Top-10 positive contribution share", "theme_growth_source_metrics", ("downloads_top_10_positive_contribution_share",), "ratio", "Positive Downloads contribution attributable to the top ten positive contributors.", ("market_intelligence", "analyst")),
+    _metric_definition("observable_revenue_top_10_positive_contribution_share", "Observable Revenue Top-10 positive contribution share", "theme_growth_source_metrics", ("revenue_usd_top_10_positive_contribution_share",), "ratio", "Positive observable-Revenue contribution attributable to the top ten positive contributors.", ("market_intelligence", "analyst")),
+    _metric_definition("lifecycle_stage", "Lifecycle stage", "theme_model_summaries", ("lifecycle_stage",), "enum", "Stored descriptive lifecycle label.", ("market_intelligence", "executive_publishing")),
+    _metric_definition("stability_band_12m", "12-month stability band", "theme_model_summaries", ("stability_band_12m",), "enum", "Stored descriptive 12-month stability label.", ("market_intelligence", "executive_publishing")),
+    _metric_definition("downloads_seasonality_amplitude", "Downloads seasonality amplitude", "theme_model_summaries", ("downloads_seasonality_amplitude",), "ratio", "Stored Downloads seasonality amplitude evidence.", ("market_intelligence", "analyst")),
+    _metric_definition("observable_revenue_seasonality_amplitude", "Observable Revenue seasonality amplitude", "theme_model_summaries", ("revenue_usd_seasonality_amplitude",), "ratio", "Stored observable-Revenue seasonality amplitude evidence.", ("market_intelligence", "analyst")),
+    _metric_definition("legacy_6m_momentum_score", "Legacy 6M Momentum", "theme_trend_scores", ("trend_score",), "number", "Stored legacy six-month momentum baseline; not a V2 investment score.", ("market_intelligence", "analyst"), known_limitation="Baseline evidence only; no V2 recommendation or forecast."),
+    _metric_definition("snapshot_count", "Monthly selected sample count", "monthly_market_totals", ("snapshot_count",), "count", "Actual stored monthly selected-sample row count.", ("analyst", "market_intelligence"), known_limitation="The selected sample may contain fewer than the 1000-row cap."),
+    _metric_definition("theme_present_count", "Theme classification coverage count", "monthly_market_totals", ("theme_present_count",), "count", "Count of monthly rows with a non-NULL Game Theme.", ("analyst", "market_intelligence")),
+    _metric_definition("metadata_coverage_count", "Metadata coverage count", "monthly_market_totals", ("metadata_coverage_count",), "count", "Accepted monthly metadata coverage count.", ("analyst", "market_intelligence")),
+    _metric_definition("units_absolute_coverage_count", "Downloads coverage count", "monthly_market_totals", ("units_absolute_coverage_count",), "count", "Count of monthly rows with covered units_absolute Downloads evidence.", ("analyst", "market_intelligence")),
+    _metric_definition("revenue_absolute_coverage_count", "Observable Revenue (USD) coverage count", "monthly_market_totals", ("revenue_absolute_coverage_count",), "count", "Count of monthly rows with covered revenue_absolute observable-Revenue evidence.", ("analyst", "market_intelligence"), known_limitation="Incomplete third-party-platform observable Revenue evidence."),
+)
+
+FEISHU_QUALITY_STATUS_RULES: tuple[FeishuQualityStatusRuleSpec, ...] = (
+    FeishuQualityStatusRuleSpec(
+        "complete", "expected_count > 0 and observed_count == expected_count"
+    ),
+    FeishuQualityStatusRuleSpec(
+        "partial", "expected_count > 0 and 0 < observed_count < expected_count"
+    ),
+    FeishuQualityStatusRuleSpec("unavailable", "observed_count == 0"),
+)
+FEISHU_DATA_QUALITY_STATUS_VALUES: tuple[str, ...] = tuple(
+    rule.status for rule in FEISHU_QUALITY_STATUS_RULES
+)
+FEISHU_QUALITY_COUNT_BOUNDS_RULE = "0 <= observed_count <= expected_count"
+FEISHU_QUALITY_COVERAGE_RULE = "NULL when expected_count == 0; observed_count / expected_count otherwise"
 
 FEISHU_DATA_QUALITY_STATUS_SPECS: tuple[FeishuDataQualityStatusSpec, ...] = (
     FeishuDataQualityStatusSpec(
         quality_code="theme_classification_coverage",
         source_table="monthly_market_totals",
         source_fields=("snapshot_count", "theme_present_count"),
+        affected_source_or_metric="theme_classification",
         expected_count_source_field="snapshot_count",
         observed_count_source_field="theme_present_count",
+        count_bounds_rule=FEISHU_QUALITY_COUNT_BOUNDS_RULE,
+        coverage_rule=FEISHU_QUALITY_COVERAGE_RULE,
+        status_rules=FEISHU_QUALITY_STATUS_RULES,
         coverage_derivation_code="quality_coverage_ratio_from_counts",
         status_derivation_code="quality_status_from_counts",
         inspected_timestamp_source_field="calculated_at",
@@ -521,8 +652,12 @@ FEISHU_DATA_QUALITY_STATUS_SPECS: tuple[FeishuDataQualityStatusSpec, ...] = (
         quality_code="metadata_coverage",
         source_table="monthly_market_totals",
         source_fields=("snapshot_count", "metadata_coverage_count"),
+        affected_source_or_metric="metadata",
         expected_count_source_field="snapshot_count",
         observed_count_source_field="metadata_coverage_count",
+        count_bounds_rule=FEISHU_QUALITY_COUNT_BOUNDS_RULE,
+        coverage_rule=FEISHU_QUALITY_COVERAGE_RULE,
+        status_rules=FEISHU_QUALITY_STATUS_RULES,
         coverage_derivation_code="quality_coverage_ratio_from_counts",
         status_derivation_code="quality_status_from_counts",
         inspected_timestamp_source_field="calculated_at",
@@ -532,8 +667,12 @@ FEISHU_DATA_QUALITY_STATUS_SPECS: tuple[FeishuDataQualityStatusSpec, ...] = (
         quality_code="downloads_coverage",
         source_table="monthly_market_totals",
         source_fields=("snapshot_count", "units_absolute_coverage_count"),
+        affected_source_or_metric="Downloads",
         expected_count_source_field="snapshot_count",
         observed_count_source_field="units_absolute_coverage_count",
+        count_bounds_rule=FEISHU_QUALITY_COUNT_BOUNDS_RULE,
+        coverage_rule=FEISHU_QUALITY_COVERAGE_RULE,
+        status_rules=FEISHU_QUALITY_STATUS_RULES,
         coverage_derivation_code="quality_coverage_ratio_from_counts",
         status_derivation_code="quality_status_from_counts",
         inspected_timestamp_source_field="calculated_at",
@@ -543,8 +682,12 @@ FEISHU_DATA_QUALITY_STATUS_SPECS: tuple[FeishuDataQualityStatusSpec, ...] = (
         quality_code="observable_revenue_coverage",
         source_table="monthly_market_totals",
         source_fields=("snapshot_count", "revenue_absolute_coverage_count"),
+        affected_source_or_metric="observable Revenue (USD)",
         expected_count_source_field="snapshot_count",
         observed_count_source_field="revenue_absolute_coverage_count",
+        count_bounds_rule=FEISHU_QUALITY_COUNT_BOUNDS_RULE,
+        coverage_rule=FEISHU_QUALITY_COVERAGE_RULE,
+        status_rules=FEISHU_QUALITY_STATUS_RULES,
         coverage_derivation_code="quality_coverage_ratio_from_counts",
         status_derivation_code="quality_status_from_counts",
         inspected_timestamp_source_field="calculated_at",
@@ -554,12 +697,6 @@ FEISHU_DATA_QUALITY_STATUS_SPECS: tuple[FeishuDataQualityStatusSpec, ...] = (
 
 FEISHU_DATA_QUALITY_CODES: tuple[str, ...] = tuple(
     spec.quality_code for spec in FEISHU_DATA_QUALITY_STATUS_SPECS
-)
-FEISHU_DATA_QUALITY_STATUS_VALUES: tuple[str, ...] = (
-    "complete",
-    "partial",
-    "unavailable",
-    "not_applicable",
 )
 
 
@@ -587,6 +724,8 @@ class FeishuBusinessFieldSpec:
     record_types: tuple[str, ...] = ()
     derivation_code: str | None = None
     source_specs: tuple[FeishuBusinessFieldSourceSpec, ...] = ()
+    nullable: bool = True
+    sort_domain: FeishuSortValueDomain = "native"
 
     @property
     def field_name(self) -> str:
@@ -634,6 +773,8 @@ class FeishuBusinessTableSpec:
     population_anchor_source_table: str | None = None
     join_contracts: tuple[FeishuSourceJoinSpec, ...] = ()
     source_timestamp_provenance: tuple[FeishuSourceTimestampSpec, ...] = ()
+    identity_specs: tuple[FeishuRecordIdentitySpec, ...] = ()
+    stale_record_policy: str = "fail_before_write"
 
     @property
     def internal_key(self) -> str:
@@ -743,6 +884,7 @@ class FeishuNotificationCardSpec:
     attention_list_inclusion_rule: str = ""
     attention_list_max_items: int = 0
     attention_list_sort_specs: tuple[FeishuSortSpec, ...] = ()
+    field_specs: tuple[FeishuNotificationCardFieldSpec, ...] = ()
 
     @property
     def card_key(self) -> str:
@@ -755,6 +897,17 @@ class FeishuNotificationCardSpec:
             "FeishuNotificationCardSpec("
             f"key={self.key!r}, implementation_status={self.implementation_status!r})"
         )
+
+
+@dataclass(frozen=True, slots=True)
+class FeishuNotificationCardFieldSpec:
+    """One immutable source and aggregation contract for a card field."""
+
+    field_name: str
+    source_table: str
+    source_fields: tuple[str, ...]
+    aggregation_or_derivation: str
+    null_behavior: str
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -819,6 +972,18 @@ class FeishuBusinessDeliveryContract:
         return (self.notification_card,)
 
     @property
+    def metric_definition_specs(self) -> tuple[FeishuMetricDefinitionSpec, ...]:
+        """Return the immutable metric-definition metadata registry."""
+
+        return FEISHU_METRIC_DEFINITION_SPECS
+
+    @property
+    def data_quality_status_specs(self) -> tuple[FeishuDataQualityStatusSpec, ...]:
+        """Return the immutable monthly quality registry."""
+
+        return FEISHU_DATA_QUALITY_STATUS_SPECS
+
+    @property
     def configuration_key_specs(self) -> tuple[FeishuConfigurationKeySpec, ...]:
         return self.configuration_keys
 
@@ -835,6 +1000,198 @@ class FeishuBusinessDeliveryContract:
         )
 
 
+_NON_NULLABLE_PRESENTATION_FIELDS: frozenset[str] = frozenset(
+    {
+        "technical_key",
+        "record_type",
+        "scope_name",
+        "cadence",
+        "period_start",
+        "period_end",
+        "game_theme",
+        "evidence_type",
+        "evidence_rank",
+        "recommendation",
+        "confidence",
+    }
+)
+_SORT_DOMAIN_BY_FIELD: Mapping[str, FeishuSortValueDomain] = MappingProxyType(
+    {
+        "record_type": "record_type",
+        "recommendation": "recommendation",
+        "confidence": "confidence",
+        "fit_state": "category_fit_state",
+        "highest_risk_severity": "risk_severity",
+        "risk_codes": "list_text",
+        "risk_severities": "list_text",
+        "source_policy_references": "list_text",
+        "evidence_limitations": "list_text",
+        "supporting_evidence_codes": "list_text",
+        "risk_limitation_codes": "list_text",
+    }
+)
+_DERIVATION_SOURCE_FIELDS_BY_FIELD: Mapping[str, tuple[str, ...]] = MappingProxyType(
+    {
+        "record_type": (),
+        "market_scope_statement": (),
+        "t_plus_1_evidence_state": ("evidence_state",),
+        "t_plus_1_confidence": ("confidence",),
+        "t_plus_1_reason": ("reason_code",),
+        "t_plus_2_evidence_state": ("evidence_state",),
+        "t_plus_2_confidence": ("confidence",),
+        "t_plus_2_reason": ("reason_code",),
+        "t_plus_3_evidence_state": ("evidence_state",),
+        "t_plus_3_confidence": ("confidence",),
+        "t_plus_3_reason": ("reason_code",),
+        "risk_codes": ("risk_code",),
+        "risk_severities": ("severity",),
+        "highest_risk_severity": ("severity",),
+        "high_severity_risk_count": ("severity",),
+        "source_policy_references": ("source_policy_references",),
+        "is_latest_month": ("period_start",),
+        "evidence_limitations": ("evidence_limitations",),
+        "supporting_evidence_codes": ("supporting_evidence_codes",),
+        "risk_limitation_codes": ("risk_limitation_codes",),
+        "store_url": (),
+        "source_metadata_limitation": (),
+        "covered_month_or_range": ("period_start", "period_end"),
+        "quality_code": ("snapshot_count",),
+        "status": ("snapshot_count",),
+        "affected_source_or_metric": ("snapshot_count",),
+        "expected_count": ("snapshot_count",),
+        "observed_count": (
+            "theme_present_count",
+            "metadata_coverage_count",
+            "units_absolute_coverage_count",
+            "revenue_absolute_coverage_count",
+        ),
+        "coverage": (
+            "snapshot_count",
+            "theme_present_count",
+            "metadata_coverage_count",
+            "units_absolute_coverage_count",
+            "revenue_absolute_coverage_count",
+        ),
+        "limitation": ("snapshot_count",),
+        "inspected_at": ("calculated_at",),
+        "monetization_observability_status": (
+            "observable_revenue_usd_coverage_count",
+            "product_count",
+            "iaa_candidate_product_count",
+            "iap_or_hybrid_candidate_product_count",
+            "unknown_product_count",
+        ),
+        "metric_code": ("metric_code",),
+        "business_label": ("business_label",),
+        "technical_source_field": ("technical_source_fields",),
+        "definition": ("definition",),
+        "unit": ("unit",),
+        "source_table_name": ("technical_source_table",),
+        "policy_or_contract_version": ("policy_or_contract_version",),
+        "null_meaning": ("null_meaning",),
+        "known_limitation": ("known_limitation",),
+        "role_visibility": ("role_visibility",),
+    }
+)
+_DERIVATION_PARAMETERS_BY_FIELD: Mapping[
+    str, tuple[tuple[str, FeishuParameterValue], ...]
+] = MappingProxyType(
+    {
+        "record_type": (("literal_source", "table_record_types"),),
+        "market_scope_statement": (("scope_statement", "WW Puzzle/Tabletop selected Top-N sample (cap 1000)"),),
+        "t_plus_1_evidence_state": (("horizon_months", 1),),
+        "t_plus_1_confidence": (("horizon_months", 1),),
+        "t_plus_1_reason": (("horizon_months", 1),),
+        "t_plus_2_evidence_state": (("horizon_months", 2),),
+        "t_plus_2_confidence": (("horizon_months", 2),),
+        "t_plus_2_reason": (("horizon_months", 2),),
+        "t_plus_3_evidence_state": (("horizon_months", 3),),
+        "t_plus_3_confidence": (("horizon_months", 3),),
+        "t_plus_3_reason": (("horizon_months", 3),),
+        "risk_codes": (("identity_order", "ThemeDecisionRisk.identity"),),
+        "risk_severities": (("identity_order", "ThemeDecisionRisk.identity"),),
+        "highest_risk_severity": (("severity_order", "risk_severity_display_order"),),
+        "high_severity_risk_count": (("target_severity", "high"),),
+        "source_policy_references": (("identity_order", "ThemeDecisionSummary.identity"),),
+        "is_latest_month": (("latest_period_rule", "max_accepted_period_start"),),
+        "evidence_limitations": (("serialization", "ThemeCategoryFitAssessment.evidence_limitations"),),
+        "supporting_evidence_codes": (("serialization", "ThemeMigrationHypothesis.supporting_evidence_codes"),),
+        "risk_limitation_codes": (("serialization", "ThemeMigrationHypothesis.risk_limitation_codes"),),
+        "store_url": (("availability", "unavailable_in_accepted_model"),),
+        "source_metadata_limitation": (("metadata_boundary", "typed_row_only"),),
+        "covered_month_or_range": (("range_rule", "stored_period_identity"),),
+        "quality_code": (("quality_registry", "FEISHU_DATA_QUALITY_STATUS_SPECS"),),
+        "status": (("quality_status_rule", "complete_partial_unavailable"),),
+        "affected_source_or_metric": (("quality_registry", "affected_source_or_metric"),),
+        "expected_count": (("quality_rule", "expected_count_source_field"),),
+        "observed_count": (("quality_rule", "observed_count_source_field"),),
+        "coverage": (("quality_rule", "NULL_if_expected_zero_else_ratio"),),
+        "limitation": (("quality_registry", "limitation"),),
+        "inspected_at": (("quality_registry", "inspected_timestamp_source_field"),),
+        "monetization_observability_status": (("policy", "MONETIZATION001_OBSERVABLE_REVENUE_PROXY_V1"),),
+        "metric_code": (("registry", "FEISHU_METRIC_DEFINITION_SPECS"),),
+        "business_label": (("registry", "FEISHU_METRIC_DEFINITION_SPECS"),),
+        "technical_source_field": (("registry", "FEISHU_METRIC_DEFINITION_SPECS"),),
+        "definition": (("registry", "FEISHU_METRIC_DEFINITION_SPECS"),),
+        "unit": (("registry", "FEISHU_METRIC_DEFINITION_SPECS"),),
+        "source_table_name": (("registry", "FEISHU_METRIC_DEFINITION_SPECS"),),
+        "policy_or_contract_version": (("registry", "FEISHU_METRIC_DEFINITION_SPECS"),),
+        "null_meaning": (("registry", "FEISHU_METRIC_DEFINITION_SPECS"),),
+        "known_limitation": (("registry", "FEISHU_METRIC_DEFINITION_SPECS"),),
+        "role_visibility": (("registry", "FEISHU_METRIC_DEFINITION_SPECS"),),
+    }
+)
+
+_DERIVATION_SOURCE_TABLES_BY_FIELD: Mapping[str, tuple[str, ...]] = MappingProxyType(
+    {
+        "record_type": (),
+        "market_scope_statement": ("theme_decision_summaries",),
+        "t_plus_1_evidence_state": ("theme_launch_window_assessments",),
+        "t_plus_1_confidence": ("theme_launch_window_assessments",),
+        "t_plus_1_reason": ("theme_launch_window_assessments",),
+        "t_plus_2_evidence_state": ("theme_launch_window_assessments",),
+        "t_plus_2_confidence": ("theme_launch_window_assessments",),
+        "t_plus_2_reason": ("theme_launch_window_assessments",),
+        "t_plus_3_evidence_state": ("theme_launch_window_assessments",),
+        "t_plus_3_confidence": ("theme_launch_window_assessments",),
+        "t_plus_3_reason": ("theme_launch_window_assessments",),
+        "risk_codes": ("theme_decision_risks",),
+        "risk_severities": ("theme_decision_risks",),
+        "highest_risk_severity": ("theme_decision_risks",),
+        "high_severity_risk_count": ("theme_decision_risks",),
+        "source_policy_references": ("theme_decision_summaries",),
+        "is_latest_month": ("theme_decision_summaries",),
+        "evidence_limitations": ("theme_category_fit_assessments",),
+        "supporting_evidence_codes": ("theme_migration_hypotheses",),
+        "risk_limitation_codes": ("theme_migration_hypotheses",),
+        "store_url": ("theme_representative_games",),
+        "source_metadata_limitation": ("theme_representative_games",),
+        "covered_month_or_range": ("monthly_market_totals",),
+        "quality_code": ("monthly_market_totals",),
+        "status": ("monthly_market_totals",),
+        "affected_source_or_metric": ("monthly_market_totals",),
+        "expected_count": ("monthly_market_totals",),
+        "observed_count": ("monthly_market_totals",),
+        "coverage": ("monthly_market_totals",),
+        "limitation": ("monthly_market_totals",),
+        "inspected_at": ("monthly_market_totals",),
+        "monetization_observability_status": (
+            "theme_monetization_observability_metrics",
+        ),
+        "metric_code": (FEISHU_PRESENTATION_METADATA_SOURCE_TABLE,),
+        "business_label": (FEISHU_PRESENTATION_METADATA_SOURCE_TABLE,),
+        "technical_source_field": (FEISHU_PRESENTATION_METADATA_SOURCE_TABLE,),
+        "definition": (FEISHU_PRESENTATION_METADATA_SOURCE_TABLE,),
+        "unit": (FEISHU_PRESENTATION_METADATA_SOURCE_TABLE,),
+        "source_table_name": (FEISHU_PRESENTATION_METADATA_SOURCE_TABLE,),
+        "policy_or_contract_version": (FEISHU_PRESENTATION_METADATA_SOURCE_TABLE,),
+        "null_meaning": (FEISHU_PRESENTATION_METADATA_SOURCE_TABLE,),
+        "known_limitation": (FEISHU_PRESENTATION_METADATA_SOURCE_TABLE,),
+        "role_visibility": (FEISHU_PRESENTATION_METADATA_SOURCE_TABLE,),
+    }
+)
+
+
 def _field(
     name: str,
     display_order: int,
@@ -849,11 +1206,24 @@ def _field(
     record_types: tuple[str, ...] = (),
     derivation_code: str | None = None,
     record_type_source_tables: tuple[tuple[str, str], ...] = (),
+    derivation_source_fields: tuple[str, ...] | None = None,
+    derivation_parameters: tuple[tuple[str, FeishuParameterValue], ...] | None = None,
+    record_type_derivation_source_fields: tuple[tuple[str, tuple[str, ...]], ...] = (),
+    nullable: bool | None = None,
+    sort_domain: FeishuSortValueDomain | None = None,
 ) -> FeishuBusinessFieldSpec:
     if derivation is not None and derivation_code is None:
         derivation_code = _DERIVATION_CODES_BY_FIELD.get(name)
     source_table_by_record_type = dict(record_type_source_tables)
     applicable_record_types: tuple[str | None, ...] = record_types or (None,)
+    if derivation_source_fields is None:
+        derivation_source_fields = _DERIVATION_SOURCE_FIELDS_BY_FIELD.get(name, ())
+    if derivation_parameters is None:
+        derivation_parameters = _DERIVATION_PARAMETERS_BY_FIELD.get(name, ())
+    if nullable is None:
+        nullable = name not in _NON_NULLABLE_PRESENTATION_FIELDS
+    if sort_domain is None:
+        sort_domain = _SORT_DOMAIN_BY_FIELD.get(name, "native")
     source_specs = tuple(
         FeishuBusinessFieldSourceSpec(
             source_table=(
@@ -865,6 +1235,14 @@ def _field(
             source_field=source_field,
             derivation_code=derivation_code,
             derivation_description=derivation,
+            source_fields=(
+                (source_field,)
+                if source_field is not None
+                else dict(record_type_derivation_source_fields).get(
+                    record_type or "", derivation_source_fields
+                )
+            ),
+            parameters=() if source_field is not None else derivation_parameters,
         )
         for record_type in applicable_record_types
     )
@@ -881,6 +1259,8 @@ def _field(
         record_types=record_types,
         derivation_code=derivation_code,
         source_specs=source_specs,
+        nullable=nullable,
+        sort_domain=sort_domain,
     )
 
 
@@ -894,6 +1274,8 @@ def _decision_fields() -> tuple[FeishuBusinessFieldSpec, ...]:
             derivation="Deterministic key from the accepted decision identity; generated only by a later delivery adapter.",
             null_semantics="Required for a managed record; it is not an analytical value.",
             primary=True,
+            derivation_source_fields=THEME_DECISION_OVERVIEW_IDENTITY_FIELDS,
+            derivation_parameters=(("identity_source", "theme_decision_overview"),),
         ),
         _field("scope_name", 2, "text", "theme_decision_summaries", source_field="scope_name"),
         _field("cadence", 3, "text", "theme_decision_summaries", source_field="cadence"),
@@ -1075,6 +1457,23 @@ def _decision_fields() -> tuple[FeishuBusinessFieldSpec, ...]:
             derivation="Compare period_start with the maximum accepted period_start in the synchronized decision population.",
             null_semantics="Always boolean; it is presentation state, not a decision calculation.",
         ),
+        _field(
+            "highest_risk_severity",
+            31,
+            "text",
+            "theme_decision_risks",
+            derivation="Scalar highest child-risk severity using high, medium, low precedence; NULL when no child risks exist.",
+            null_semantics="NULL when no compatible child risk evidence exists; it is not inferred from a launch horizon.",
+        ),
+        _field(
+            "high_severity_risk_count",
+            32,
+            "number",
+            "theme_decision_risks",
+            derivation="Count of child ThemeDecisionRisk rows whose severity is high; zero when risks exist without a high severity.",
+            null_semantics="NULL only when compatible risk evidence cannot be read; observed zero remains zero.",
+            formatter=FEISHU_COUNT_FORMATTER,
+        ),
     )
 
 
@@ -1088,6 +1487,8 @@ def _history_fields() -> tuple[FeishuBusinessFieldSpec, ...]:
             derivation="Deterministic key from scope, cadence, month, and theme; generated only by a later delivery adapter.",
             null_semantics="Required for a managed record; it is not an analytical value.",
             primary=True,
+            derivation_source_fields=THEME_MONTHLY_HISTORY_IDENTITY_FIELDS,
+            derivation_parameters=(("identity_source", "theme_monthly_history"),),
         ),
         _field("scope_name", 2, "text", "theme_monthly_metrics", source_field="scope_name"),
         _field("cadence", 3, "text", "theme_monthly_metrics", source_field="cadence"),
@@ -1555,6 +1956,116 @@ def _history_fields() -> tuple[FeishuBusinessFieldSpec, ...]:
             source_field="calculated_at",
             formatter=FEISHU_DATE_TIME_DISPLAY_FORMATTER,
         ),
+        _field(
+            "downloads_top_10_product_share",
+            67,
+            "number",
+            "theme_market_structure_metrics",
+            source_field="downloads_top_10_product_share",
+            formatter=FEISHU_RATIO_FORMATTER,
+        ),
+        _field(
+            "downloads_product_hhi",
+            68,
+            "number",
+            "theme_market_structure_metrics",
+            source_field="downloads_product_hhi",
+            formatter="0.0000",
+        ),
+        _field(
+            "observable_revenue_top_10_product_share",
+            69,
+            "number",
+            "theme_market_structure_metrics",
+            source_field="revenue_usd_top_10_product_share",
+            formatter=FEISHU_RATIO_FORMATTER,
+        ),
+        _field(
+            "observable_revenue_product_hhi",
+            70,
+            "number",
+            "theme_market_structure_metrics",
+            source_field="revenue_usd_product_hhi",
+            formatter="0.0000",
+        ),
+        _field(
+            "top_3_publisher_product_share",
+            71,
+            "number",
+            "theme_market_structure_metrics",
+            source_field="top_3_publisher_product_share",
+            formatter=FEISHU_RATIO_FORMATTER,
+        ),
+        _field(
+            "publisher_product_hhi",
+            72,
+            "number",
+            "theme_market_structure_metrics",
+            source_field="publisher_product_hhi",
+            formatter="0.0000",
+        ),
+        _field(
+            "downloads_decomposition_complete",
+            73,
+            "checkbox",
+            "theme_growth_source_metrics",
+            source_field="downloads_decomposition_complete",
+        ),
+        _field(
+            "observable_revenue_decomposition_complete",
+            74,
+            "checkbox",
+            "theme_growth_source_metrics",
+            source_field="revenue_usd_decomposition_complete",
+        ),
+        _field(
+            "downloads_market_new_entry_positive_contribution_share",
+            75,
+            "number",
+            "theme_growth_source_metrics",
+            source_field="downloads_market_new_entry_positive_contribution_share",
+            formatter=FEISHU_RATIO_FORMATTER,
+        ),
+        _field(
+            "downloads_continuing_positive_contribution_share",
+            76,
+            "number",
+            "theme_growth_source_metrics",
+            source_field="downloads_continuing_positive_contribution_share",
+            formatter=FEISHU_RATIO_FORMATTER,
+        ),
+        _field(
+            "downloads_top_10_positive_contribution_share",
+            77,
+            "number",
+            "theme_growth_source_metrics",
+            source_field="downloads_top_10_positive_contribution_share",
+            formatter=FEISHU_RATIO_FORMATTER,
+        ),
+        _field(
+            "observable_revenue_market_new_entry_positive_contribution_share",
+            78,
+            "number",
+            "theme_growth_source_metrics",
+            source_field="revenue_usd_market_new_entry_positive_contribution_share",
+            formatter=FEISHU_RATIO_FORMATTER,
+        ),
+        _field(
+            "observable_revenue_continuing_positive_contribution_share",
+            79,
+            "number",
+            "theme_growth_source_metrics",
+            source_field="revenue_usd_continuing_positive_contribution_share",
+            formatter=FEISHU_RATIO_FORMATTER,
+        ),
+        _field(
+            "observable_revenue_top_10_positive_contribution_share",
+            80,
+            "number",
+            "theme_growth_source_metrics",
+            source_field="revenue_usd_top_10_positive_contribution_share",
+            formatter=FEISHU_RATIO_FORMATTER,
+        ),
     )
 
 
@@ -1575,6 +2086,11 @@ def _subgenre_fields() -> tuple[FeishuBusinessFieldSpec, ...]:
             primary=True,
             record_types=record_types,
             record_type_source_tables=record_type_source_tables,
+            derivation_parameters=(("identity_source", "theme_subgenre_fit.identity_specs"),),
+            record_type_derivation_source_fields=(
+                ("category_fit", CATEGORY_FIT_RECORD_IDENTITY_FIELDS),
+                ("migration_hypothesis", MIGRATION_HYPOTHESIS_RECORD_IDENTITY_FIELDS),
+            ),
         ),
         _field(
             "record_type",
@@ -1818,6 +2334,8 @@ def _representative_fields() -> tuple[FeishuBusinessFieldSpec, ...]:
             derivation="Deterministic key from ThemeRepresentativeGame identity; generated only by a later delivery adapter.",
             null_semantics="Required for a managed record; it is not an analytical value.",
             primary=True,
+            derivation_source_fields=REPRESENTATIVE_GAME_MANAGED_KEY_FIELDS,
+            derivation_parameters=(("identity_source", "representative_game_evidence"),),
         ),
         _field("scope_name", 2, "text", "theme_representative_games", source_field="scope_name"),
         _field("cadence", 3, "text", "theme_representative_games", source_field="cadence"),
@@ -2023,6 +2541,13 @@ def _metric_quality_fields() -> tuple[FeishuBusinessFieldSpec, ...]:
             primary=True,
             record_types=record_types,
             record_type_source_tables=record_type_source_tables,
+            derivation_parameters=(
+                ("identity_source", "metric_definitions_data_quality.identity_specs"),
+            ),
+            record_type_derivation_source_fields=(
+                ("metric_definition", METRIC_DEFINITION_IDENTITY_FIELDS),
+                ("data_quality_status", DATA_QUALITY_STATUS_IDENTITY_FIELDS),
+            ),
         ),
         _field(
             "record_type",
@@ -2132,6 +2657,7 @@ def _metric_quality_fields() -> tuple[FeishuBusinessFieldSpec, ...]:
             source_field="scope_name",
             null_semantics="Required for data_quality_status; NULL for metric_definition.",
             record_types=("data_quality_status",),
+            nullable=True,
         ),
         _field(
             "cadence",
@@ -2141,6 +2667,7 @@ def _metric_quality_fields() -> tuple[FeishuBusinessFieldSpec, ...]:
             source_field="cadence",
             null_semantics="Required for data_quality_status; NULL for metric_definition.",
             record_types=("data_quality_status",),
+            nullable=True,
         ),
         _field(
             "covered_month_or_range",
@@ -2252,7 +2779,7 @@ def _build_tables() -> tuple[FeishuBusinessTableSpec, ...]:
             fields=_decision_fields(),
             owning_roles=("executive_publishing", "market_intelligence", "operations", "analyst"),
             synchronization_population="Accepted DECISION-001 output rows for one configured scope and complete target-month population.",
-            stable_sort_order="scope_name ASC, period_start DESC, recommendation ASC by recommendation_display_order, game_theme ASC.",
+            stable_sort_order="scope_name ASC, period_start DESC, recommendation ASC by recommendation_display_order, game_theme ASC; NULL placement is not applicable for these non-NULL identity fields.",
             latest_month_behavior="Latest month is the maximum accepted period_start; older rows remain historical evidence.",
             traceability_fields=(
                 "technical_key",
@@ -2271,12 +2798,18 @@ def _build_tables() -> tuple[FeishuBusinessTableSpec, ...]:
             ),
             stable_sort_fields=("scope_name", "period_start", "recommendation", "game_theme"),
             stable_sort_specs=(
-                FeishuSortSpec("scope_name"),
-                FeishuSortSpec("period_start", direction="descending"),
-                FeishuSortSpec("recommendation", "recommendation_display_order"),
-                FeishuSortSpec("game_theme"),
+                FeishuSortSpec("scope_name", null_placement="not_applicable"),
+                FeishuSortSpec("period_start", direction="descending", null_placement="not_applicable"),
+                FeishuSortSpec(
+                    "recommendation",
+                    order_reference="recommendation_display_order",
+                    null_placement="not_applicable",
+                ),
+                FeishuSortSpec("game_theme", null_placement="not_applicable"),
             ),
             latest_month_fields=("is_latest_month", "period_start"),
+            identity_specs=(FeishuRecordIdentitySpec(THEME_DECISION_OVERVIEW_IDENTITY_FIELDS),),
+            stale_record_policy="fail_before_write",
         ),
         FeishuBusinessTableSpec(
             key="theme_monthly_history",
@@ -2324,10 +2857,10 @@ def _build_tables() -> tuple[FeishuBusinessTableSpec, ...]:
             ),
             stable_sort_fields=("scope_name", "period_start", "game_theme", "cadence"),
             stable_sort_specs=(
-                FeishuSortSpec("scope_name"),
-                FeishuSortSpec("period_start", direction="descending"),
-                FeishuSortSpec("game_theme"),
-                FeishuSortSpec("cadence"),
+                FeishuSortSpec("scope_name", null_placement="not_applicable"),
+                FeishuSortSpec("period_start", direction="descending", null_placement="not_applicable"),
+                FeishuSortSpec("game_theme", null_placement="not_applicable"),
+                FeishuSortSpec("cadence", null_placement="not_applicable"),
             ),
             latest_month_fields=("period_start",),
             population_anchor="theme_metrics",
@@ -2367,6 +2900,8 @@ def _build_tables() -> tuple[FeishuBusinessTableSpec, ...]:
                 FeishuSourceTimestampSpec("trend_score", "theme_trend_scores", "calculated_at"),
                 FeishuSourceTimestampSpec("monetization_observability", "theme_monetization_observability_metrics", "calculated_at"),
             ),
+            identity_specs=(FeishuRecordIdentitySpec(THEME_MONTHLY_HISTORY_IDENTITY_FIELDS),),
+            stale_record_policy="fail_before_write",
         ),
         FeishuBusinessTableSpec(
             key="theme_subgenre_fit",
@@ -2379,7 +2914,7 @@ def _build_tables() -> tuple[FeishuBusinessTableSpec, ...]:
             fields=_subgenre_fields(),
             owning_roles=("product_rd", "market_intelligence", "analyst"),
             synchronization_population="Both accepted DECISION-001 child row populations, with record_type required on every record.",
-            stable_sort_order="scope_name ASC, period_start DESC, game_theme ASC, record_type ASC by category_fit_state_display_order, source/target Game Sub-genre ASC.",
+            stable_sort_order="scope_name ASC, period_start DESC, game_theme ASC, record_type ASC by subgenre_record_type_display_order, fit_state ASC by category_fit_state_display_order; NULL values sort last.",
             latest_month_behavior="Latest target month is the maximum accepted period_start; older observations remain evidence.",
             traceability_fields=(
                 "technical_key",
@@ -2397,14 +2932,32 @@ def _build_tables() -> tuple[FeishuBusinessTableSpec, ...]:
                 "List-valued evidence is deterministic text until a verified multi-select contract exists.",
             ),
             record_types=("category_fit", "migration_hypothesis"),
-            stable_sort_fields=("scope_name", "period_start", "game_theme", "record_type"),
+            stable_sort_fields=("scope_name", "period_start", "game_theme", "record_type", "fit_state"),
             stable_sort_specs=(
-                FeishuSortSpec("scope_name"),
-                FeishuSortSpec("period_start", direction="descending"),
-                FeishuSortSpec("game_theme"),
-                FeishuSortSpec("record_type", "category_fit_state_display_order"),
+                FeishuSortSpec("scope_name", null_placement="not_applicable"),
+                FeishuSortSpec("period_start", direction="descending", null_placement="not_applicable"),
+                FeishuSortSpec("game_theme", null_placement="not_applicable"),
+                FeishuSortSpec(
+                    "record_type",
+                    order_reference=SUBGENRE_RECORD_TYPE_ORDER_REFERENCE,
+                    null_placement="not_applicable",
+                ),
+                FeishuSortSpec(
+                    "fit_state",
+                    order_reference="category_fit_state_display_order",
+                    null_placement="last",
+                ),
             ),
             latest_month_fields=("period_start",),
+            identity_specs=(
+                FeishuRecordIdentitySpec(
+                    CATEGORY_FIT_RECORD_IDENTITY_FIELDS, "category_fit"
+                ),
+                FeishuRecordIdentitySpec(
+                    MIGRATION_HYPOTHESIS_RECORD_IDENTITY_FIELDS, "migration_hypothesis"
+                ),
+            ),
+            stale_record_policy="fail_before_write",
         ),
         FeishuBusinessTableSpec(
             key="representative_game_evidence",
@@ -2435,13 +2988,15 @@ def _build_tables() -> tuple[FeishuBusinessTableSpec, ...]:
             ),
             stable_sort_fields=("scope_name", "period_start", "game_theme", "evidence_type", "evidence_rank"),
             stable_sort_specs=(
-                FeishuSortSpec("scope_name"),
-                FeishuSortSpec("period_start", direction="descending"),
-                FeishuSortSpec("game_theme"),
-                FeishuSortSpec("evidence_type"),
-                FeishuSortSpec("evidence_rank"),
+                FeishuSortSpec("scope_name", null_placement="not_applicable"),
+                FeishuSortSpec("period_start", direction="descending", null_placement="not_applicable"),
+                FeishuSortSpec("game_theme", null_placement="not_applicable"),
+                FeishuSortSpec("evidence_type", null_placement="not_applicable"),
+                FeishuSortSpec("evidence_rank", null_placement="not_applicable"),
             ),
             latest_month_fields=("period_start",),
+            identity_specs=(FeishuRecordIdentitySpec(REPRESENTATIVE_GAME_MANAGED_KEY_FIELDS),),
+            stale_record_policy="fail_before_write",
         ),
         FeishuBusinessTableSpec(
             key="metric_definitions_data_quality",
@@ -2487,13 +3042,24 @@ def _build_tables() -> tuple[FeishuBusinessTableSpec, ...]:
             record_types=("metric_definition", "data_quality_status"),
             stable_sort_fields=("record_type", "metric_code", "quality_code", "scope_name", "covered_month_or_range"),
             stable_sort_specs=(
-                FeishuSortSpec("record_type"),
-                FeishuSortSpec("metric_code"),
-                FeishuSortSpec("quality_code"),
-                FeishuSortSpec("scope_name"),
-                FeishuSortSpec("covered_month_or_range"),
+                FeishuSortSpec(
+                    "record_type",
+                    order_reference=QUALITY_RECORD_TYPE_ORDER_REFERENCE,
+                    null_placement="not_applicable",
+                ),
+                FeishuSortSpec("metric_code", null_placement="last"),
+                FeishuSortSpec("quality_code", null_placement="last"),
+                FeishuSortSpec("scope_name", null_placement="last"),
+                FeishuSortSpec("covered_month_or_range", null_placement="last"),
             ),
             latest_month_fields=("covered_month_or_range",),
+            identity_specs=(
+                FeishuRecordIdentitySpec(METRIC_DEFINITION_IDENTITY_FIELDS, "metric_definition"),
+                FeishuRecordIdentitySpec(
+                    DATA_QUALITY_STATUS_IDENTITY_FIELDS, "data_quality_status"
+                ),
+            ),
+            stale_record_policy="fail_before_write",
         ),
     )
 
@@ -2632,13 +3198,15 @@ def _build_role_views() -> tuple[FeishuRoleViewSpec, ...]:
                 "growth_quality_state",
                 "competitive_structure_risk_band",
                 "category_fit_summary",
+                "highest_risk_severity",
+                "high_severity_risk_count",
                 "t_plus_1_evidence_state",
                 "t_plus_2_evidence_state",
                 "t_plus_3_evidence_state",
             ),
             required_filters=("is_latest_month", "scope_name", "recommendation"),
             required_sort=("recommendation", "confidence", "game_theme"),
-            groupings=("recommendation", "confidence", "risk_severities"),
+            groupings=("recommendation", "confidence", "highest_risk_severity"),
             expected_drill_down_path=(
                 "theme_decision_overview",
                 "theme_monthly_history",
@@ -2657,9 +3225,18 @@ def _build_role_views() -> tuple[FeishuRoleViewSpec, ...]:
                 "Launch-window states are non-forecast evidence.",
             ),
             sort_specs=(
-                FeishuSortSpec("recommendation", "recommendation_display_order"),
-                FeishuSortSpec("confidence", "confidence_display_order", "descending"),
-                FeishuSortSpec("game_theme"),
+                FeishuSortSpec(
+                    "recommendation",
+                    order_reference="recommendation_display_order",
+                    null_placement="not_applicable",
+                ),
+                FeishuSortSpec(
+                    "confidence",
+                    order_reference="confidence_display_order",
+                    direction="descending",
+                    null_placement="not_applicable",
+                ),
+                FeishuSortSpec("game_theme", null_placement="not_applicable"),
             ),
         ),
         FeishuRoleViewSpec(
@@ -2733,8 +3310,8 @@ def _build_role_views() -> tuple[FeishuRoleViewSpec, ...]:
                 "NULL is unavailable and is not zero.",
             ),
             sort_specs=(
-                FeishuSortSpec("period_start", direction="descending"),
-                FeishuSortSpec("game_theme"),
+                FeishuSortSpec("period_start", direction="descending", null_placement="not_applicable"),
+                FeishuSortSpec("game_theme", null_placement="not_applicable"),
             ),
         ),
         FeishuRoleViewSpec(
@@ -2758,6 +3335,7 @@ def _build_role_views() -> tuple[FeishuRoleViewSpec, ...]:
             required_filters=("period_start", "game_theme", "record_type", "game_subgenre"),
             required_sort=(
                 "record_type",
+                "fit_state",
                 "game_theme",
                 "game_subgenre",
                 "validated_source_game_subgenre",
@@ -2781,11 +3359,20 @@ def _build_role_views() -> tuple[FeishuRoleViewSpec, ...]:
                 "No row is a Product Greenlight decision.",
             ),
             sort_specs=(
-                FeishuSortSpec("record_type", "category_fit_state_display_order"),
-                FeishuSortSpec("game_theme"),
-                FeishuSortSpec("game_subgenre"),
-                FeishuSortSpec("validated_source_game_subgenre"),
-                FeishuSortSpec("target_observed_game_subgenre"),
+                FeishuSortSpec(
+                    "record_type",
+                    order_reference=SUBGENRE_RECORD_TYPE_ORDER_REFERENCE,
+                    null_placement="not_applicable",
+                ),
+                FeishuSortSpec(
+                    "fit_state",
+                    order_reference="category_fit_state_display_order",
+                    null_placement="last",
+                ),
+                FeishuSortSpec("game_theme", null_placement="not_applicable"),
+                FeishuSortSpec("game_subgenre", null_placement="last"),
+                FeishuSortSpec("validated_source_game_subgenre", null_placement="last"),
+                FeishuSortSpec("target_observed_game_subgenre", null_placement="last"),
             ),
         ),
         FeishuRoleViewSpec(
@@ -2804,11 +3391,12 @@ def _build_role_views() -> tuple[FeishuRoleViewSpec, ...]:
                 "t_plus_3_evidence_state",
                 "t_plus_3_confidence",
                 "risk_codes",
-                "risk_severities",
+                "highest_risk_severity",
+                "high_severity_risk_count",
             ),
-            required_filters=("is_latest_month", "scope_name", "confidence", "risk_severities"),
-            required_sort=("period_start", "risk_severities", "game_theme"),
-            groupings=("t_plus_1_evidence_state", "t_plus_2_evidence_state", "t_plus_3_evidence_state", "risk_severities"),
+            required_filters=("is_latest_month", "scope_name", "confidence", "highest_risk_severity"),
+            required_sort=("period_start", "highest_risk_severity", "game_theme"),
+            groupings=("t_plus_1_evidence_state", "t_plus_2_evidence_state", "t_plus_3_evidence_state", "highest_risk_severity"),
             expected_drill_down_path=(
                 "theme_decision_overview",
                 "theme_monthly_history",
@@ -2826,9 +3414,13 @@ def _build_role_views() -> tuple[FeishuRoleViewSpec, ...]:
                 "The view does not decide launch timing or Product Greenlight.",
             ),
             sort_specs=(
-                FeishuSortSpec("period_start", direction="descending"),
-                FeishuSortSpec("risk_severities", "risk_severity_display_order"),
-                FeishuSortSpec("game_theme"),
+                FeishuSortSpec("period_start", direction="descending", null_placement="not_applicable"),
+                FeishuSortSpec(
+                    "highest_risk_severity",
+                    order_reference="risk_severity_display_order",
+                    null_placement="last",
+                ),
+                FeishuSortSpec("game_theme", null_placement="not_applicable"),
             ),
         ),
         FeishuRoleViewSpec(
@@ -2870,10 +3462,14 @@ def _build_role_views() -> tuple[FeishuRoleViewSpec, ...]:
                 "Technical source fields remain visible for audit.",
             ),
             sort_specs=(
-                FeishuSortSpec("record_type"),
-                FeishuSortSpec("metric_code"),
-                FeishuSortSpec("quality_code"),
-                FeishuSortSpec("covered_month_or_range"),
+                FeishuSortSpec(
+                    "record_type",
+                    order_reference=QUALITY_RECORD_TYPE_ORDER_REFERENCE,
+                    null_placement="not_applicable",
+                ),
+                FeishuSortSpec("metric_code", null_placement="last"),
+                FeishuSortSpec("quality_code", null_placement="last"),
+                FeishuSortSpec("covered_month_or_range", null_placement="last"),
             ),
         ),
     )
@@ -2889,17 +3485,17 @@ def _build_notification_card() -> FeishuNotificationCardSpec:
             "total_theme_count",
             "recommendation_distribution",
             "confidence_distribution",
-            "prioritize_validation_theme_count",
-            "deprioritized_theme_count",
+            "prioritize_validation_count",
+            "deprioritized_count",
             "high_severity_risk_theme_count",
             "attention_items",
-            "presentation_url_button",
+            "presentation_url",
             "generated_at",
         ),
         attention_list_sort=(
             "recommendation",
             "confidence",
-            "risk_severities",
+            "highest_risk_severity",
             "game_theme",
         ),
         presentation_url_configuration_key="APP_FEISHU_V2_PRESENTATION_URL",
@@ -2910,14 +3506,111 @@ def _build_notification_card() -> FeishuNotificationCardSpec:
         ),
         attention_list_inclusion_rule=(
             "Latest accepted period_start AND (recommendation is prioritize_validation, "
-            "selective_validation, or small_experiment OR risk_severities contains high)."
+            "selective_validation, or small_experiment OR high_severity_risk_count > 0)."
         ),
         attention_list_max_items=5,
         attention_list_sort_specs=(
-            FeishuSortSpec("recommendation", "recommendation_display_order"),
-            FeishuSortSpec("confidence", "confidence_display_order"),
-            FeishuSortSpec("risk_severities", "risk_severity_display_order"),
-            FeishuSortSpec("game_theme"),
+            FeishuSortSpec(
+                "recommendation",
+                order_reference="recommendation_display_order",
+                null_placement="not_applicable",
+            ),
+            FeishuSortSpec(
+                "confidence",
+                order_reference="confidence_display_order",
+                direction="descending",
+                null_placement="not_applicable",
+            ),
+            FeishuSortSpec(
+                "highest_risk_severity",
+                order_reference="risk_severity_display_order",
+                null_placement="last",
+            ),
+            FeishuSortSpec("game_theme", null_placement="not_applicable"),
+        ),
+        field_specs=(
+            FeishuNotificationCardFieldSpec(
+                "target_month",
+                "theme_decision_overview",
+                ("period_start",),
+                "latest accepted period_start",
+                "NULL when no accepted overview row exists",
+            ),
+            FeishuNotificationCardFieldSpec(
+                "scope_statement",
+                "theme_decision_overview",
+                ("market_scope_statement",),
+                "fixed configured scope statement from the latest accepted row",
+                "NULL when no accepted overview row exists",
+            ),
+            FeishuNotificationCardFieldSpec(
+                "total_theme_count",
+                "theme_decision_overview",
+                ("game_theme",),
+                "count distinct game_theme in the latest accepted period",
+                "NULL when the latest accepted period cannot be read",
+            ),
+            FeishuNotificationCardFieldSpec(
+                "recommendation_distribution",
+                "theme_decision_overview",
+                ("recommendation",),
+                "count latest-period rows by recommendation label",
+                "NULL when the latest accepted period cannot be read",
+            ),
+            FeishuNotificationCardFieldSpec(
+                "confidence_distribution",
+                "theme_decision_overview",
+                ("confidence",),
+                "count latest-period rows by confidence label",
+                "NULL when the latest accepted period cannot be read",
+            ),
+            FeishuNotificationCardFieldSpec(
+                "prioritize_validation_count",
+                "theme_decision_overview",
+                ("recommendation",),
+                "count latest-period rows where recommendation equals prioritize_validation",
+                "NULL when the latest accepted period cannot be read",
+            ),
+            FeishuNotificationCardFieldSpec(
+                "deprioritized_count",
+                "theme_decision_overview",
+                ("recommendation",),
+                "count latest-period rows where recommendation equals deprioritize",
+                "NULL when the latest accepted period cannot be read",
+            ),
+            FeishuNotificationCardFieldSpec(
+                "high_severity_risk_theme_count",
+                "theme_decision_overview",
+                ("game_theme", "high_severity_risk_count"),
+                "count distinct latest-period themes where high_severity_risk_count > 0",
+                "NULL when compatible risk evidence cannot be read",
+            ),
+            FeishuNotificationCardFieldSpec(
+                "attention_items",
+                "theme_decision_overview",
+                (
+                    "recommendation",
+                    "confidence",
+                    "highest_risk_severity",
+                    "game_theme",
+                ),
+                "filter latest accepted period by the inclusion rule, sort by the frozen attention order, and keep at most five rows",
+                "NULL when the latest accepted period cannot be read",
+            ),
+            FeishuNotificationCardFieldSpec(
+                "presentation_url",
+                FEISHU_PRESENTATION_CONFIGURATION_SOURCE_TABLE,
+                ("APP_FEISHU_V2_PRESENTATION_URL",),
+                "read the explicit non-secret presentation URL configuration key",
+                "NULL when configuration is absent",
+            ),
+            FeishuNotificationCardFieldSpec(
+                "generated_at",
+                "theme_decision_overview",
+                ("calculated_at",),
+                "latest accepted overview calculated_at timestamp",
+                "NULL when no accepted overview row exists",
+            ),
         ),
     )
 
@@ -3033,6 +3726,9 @@ _FOUR_DECIMAL_FIELDS: frozenset[str] = frozenset(
         "median_normalized_slope_6m",
         "median_normalized_slope_12m",
         "median_normalized_slope_36m",
+        "downloads_product_hhi",
+        "observable_revenue_product_hhi",
+        "publisher_product_hhi",
     }
 )
 
@@ -3051,6 +3747,71 @@ def _expected_number_formatter(field_name: str) -> str:
     ):
         return FEISHU_RATIO_FORMATTER
     return FEISHU_ORDINARY_NUMBER_FORMATTER
+
+
+_TECHNICAL_KEY_PARAMETER_BY_TABLE: Mapping[str, tuple[tuple[str, FeishuParameterValue], ...]] = MappingProxyType(
+    {
+        "theme_decision_overview": (("identity_source", "theme_decision_overview"),),
+        "theme_monthly_history": (("identity_source", "theme_monthly_history"),),
+        "theme_subgenre_fit": (("identity_source", "theme_subgenre_fit.identity_specs"),),
+        "representative_game_evidence": (("identity_source", "representative_game_evidence"),),
+        "metric_definitions_data_quality": (
+            ("identity_source", "metric_definitions_data_quality.identity_specs"),
+        ),
+    }
+)
+
+
+def _expected_source_fields(
+    field: FeishuBusinessFieldSpec,
+    table: FeishuBusinessTableSpec,
+    record_type: str | None,
+) -> tuple[str, ...]:
+    if field.source_field is not None:
+        return (field.source_field,)
+    if field.name == "technical_key":
+        matching_identities = tuple(
+            identity
+            for identity in table.identity_specs
+            if identity.record_type == record_type
+        )
+        if len(matching_identities) != 1:
+            raise ValueError(
+                f"field {field.name} has no exact identity source for {record_type}"
+            )
+        return matching_identities[0].identity_fields
+    return _DERIVATION_SOURCE_FIELDS_BY_FIELD.get(field.name, ())
+
+
+def _expected_source_parameters(
+    field: FeishuBusinessFieldSpec,
+    table: FeishuBusinessTableSpec,
+) -> tuple[tuple[str, FeishuParameterValue], ...]:
+    if field.source_field is not None:
+        return ()
+    if field.name == "technical_key":
+        return _TECHNICAL_KEY_PARAMETER_BY_TABLE[table.key]
+    return _DERIVATION_PARAMETERS_BY_FIELD.get(field.name, ())
+
+
+def _validate_parameter_tuple(
+    parameters: tuple[tuple[str, FeishuParameterValue], ...],
+    *,
+    field_name: str,
+) -> None:
+    if not isinstance(parameters, tuple):
+        raise ValueError(f"field {field_name} derivation parameters must be a tuple")
+    parameter_names: list[str] = []
+    for parameter in parameters:
+        if not isinstance(parameter, tuple) or len(parameter) != 2:
+            raise ValueError(f"field {field_name} derivation parameters must be key/value tuples")
+        parameter_name, parameter_value = parameter
+        if not isinstance(parameter_name, str) or not parameter_name.strip():
+            raise ValueError(f"field {field_name} derivation parameter name is invalid")
+        if not isinstance(parameter_value, (str, int, bool)):
+            raise ValueError(f"field {field_name} derivation parameter value is invalid")
+        parameter_names.append(parameter_name)
+    _require_unique(tuple(parameter_names), label=f"derivation parameters for {field_name}")
 
 
 def _validate_source_spec(
@@ -3075,12 +3836,45 @@ def _validate_source_spec(
     expected_source_table = (
         dict(FEISHU_RECORD_TYPE_SOURCE_TABLES.get(table.key, ())).get(spec.record_type)
         if spec.record_type is not None
-        else None
+        else field.source_table
     )
+    if field.name == "technical_key" and spec.record_type is not None:
+        expected_source_table = dict(FEISHU_RECORD_TYPE_SOURCE_TABLES[table.key])[spec.record_type]
     if expected_source_table is not None and spec.source_table != expected_source_table:
         raise ValueError(
             f"field {field.name} source table is wrong for record type {spec.record_type}"
         )
+    expected_derivation_tables = _DERIVATION_SOURCE_TABLES_BY_FIELD.get(field.name, ())
+    if (
+        has_derivation
+        and field.name != "technical_key"
+        and field.name != "record_type"
+        and expected_derivation_tables
+        and spec.source_table not in expected_derivation_tables
+    ):
+        raise ValueError(f"field {field.name} derivation source table is wrong")
+    _validate_parameter_tuple(spec.parameters, field_name=field.name)
+    if spec.source_field is not None:
+        if spec.source_table not in FEISHU_TYPED_SOURCE_FIELD_REGISTRY:
+            raise ValueError(
+                f"field {field.name} cannot use a typed source field from "
+                f"{spec.source_table}"
+            )
+        if spec.source_field not in FEISHU_TYPED_SOURCE_FIELD_REGISTRY[spec.source_table]:
+            raise ValueError(
+                f"field {field.name} uses an unsupported source field "
+                f"{spec.source_table}.{spec.source_field}"
+            )
+    expected_source_fields = _expected_source_fields(field, table, spec.record_type)
+    if not isinstance(spec.source_fields, tuple):
+        raise ValueError(f"field {field.name} derivation source fields must be a tuple")
+    if len(spec.source_fields) != len(set(spec.source_fields)):
+        raise ValueError(f"field {field.name} derivation source fields must be unique")
+    if spec.source_fields != expected_source_fields:
+        raise ValueError(f"field {field.name} derivation source fields are not frozen")
+    expected_parameters = _expected_source_parameters(field, table)
+    if spec.parameters != expected_parameters:
+        raise ValueError(f"field {field.name} derivation parameters are not frozen")
     if spec.source_field is not None:
         _require_non_empty(spec.source_field, label=f"source field for {field.name}")
         if spec.source_table not in FEISHU_TYPED_SOURCE_FIELD_REGISTRY:
@@ -3103,6 +3897,14 @@ def _validate_source_spec(
             spec.derivation_description or "",
             label=f"derivation description for {field.name}",
         )
+        if (
+            spec.source_fields
+            and field.name != "technical_key"
+            and spec.source_table in FEISHU_SOURCE_FIELD_REGISTRY
+        ):
+            typed_fields = FEISHU_SOURCE_FIELD_REGISTRY[spec.source_table]
+            if any(source_field not in typed_fields for source_field in spec.source_fields):
+                raise ValueError(f"field {field.name} uses an unsupported derivation source field")
 
 
 def _validate_field(field: FeishuBusinessFieldSpec, table: FeishuBusinessTableSpec) -> None:
@@ -3111,6 +3913,21 @@ def _validate_field(field: FeishuBusinessFieldSpec, table: FeishuBusinessTableSp
         raise ValueError("field display_order must be a positive integer")
     if field.logical_type not in {"text", "number", "date", "date-time", "checkbox"}:
         raise ValueError("field logical type is not supported")
+    if type(field.nullable) is not bool:
+        raise ValueError(f"field {field.name} nullable flag must be boolean")
+    if field.sort_domain not in {
+        "native",
+        "record_type",
+        "recommendation",
+        "confidence",
+        "risk_severity",
+        "launch_horizon",
+        "category_fit_state",
+        "list_text",
+    }:
+        raise ValueError(f"field {field.name} sort domain is not supported")
+    if field.is_primary_technical_key and field.nullable:
+        raise ValueError(f"field {field.name} technical key cannot be nullable")
     if field.source_table not in table.source_tables:
         raise ValueError(
             f"field {field.name} source table is not declared by table {table.key}: "
@@ -3150,9 +3967,13 @@ def _validate_field(field: FeishuBusinessFieldSpec, table: FeishuBusinessTableSp
             )
     if field.record_types:
         _require_unique(field.record_types, label=f"record types for {field.name}")
+        if not set(field.record_types).issubset(table.record_types):
+            raise ValueError(f"field {field.name} uses an undeclared record type")
     expected_source_specs = field.record_types or (None,)
     if tuple(spec.record_type for spec in field.source_specs) != expected_source_specs:
         raise ValueError(f"field {field.name} must map every applicable record type exactly once")
+    if not field.source_specs:
+        raise ValueError(f"field {field.name} must define source specs")
     if field.source_specs[0].source_table != field.source_table:
         raise ValueError(f"field {field.name} source table and source specs are inconsistent")
     for spec in field.source_specs:
@@ -3167,16 +3988,44 @@ def _validate_field(field: FeishuBusinessFieldSpec, table: FeishuBusinessTableSp
 
 def _validate_sort_spec(
     sort_spec: FeishuSortSpec,
-    field_names: set[str] | tuple[str, ...],
+    fields_by_name: Mapping[str, FeishuBusinessFieldSpec],
     *,
     label: str,
+    table_key: str | None = None,
 ) -> None:
-    if sort_spec.field_name not in field_names:
+    field = fields_by_name.get(sort_spec.field_name)
+    if field is None:
         raise ValueError(f"{label} references a missing field: {sort_spec.field_name}")
     if sort_spec.order_reference not in FEISHU_ALLOWED_ORDER_REFERENCES:
         raise ValueError(f"{label} uses an unsupported order reference")
     if sort_spec.direction not in {"ascending", "descending"}:
         raise ValueError(f"{label} uses an unsupported direction")
+    if sort_spec.null_placement not in {"first", "last", "not_applicable"}:
+        raise ValueError(f"{label} uses an unsupported NULL placement")
+    expected_null_placement = "last" if field.nullable else "not_applicable"
+    if sort_spec.null_placement != expected_null_placement:
+        raise ValueError(f"{label} has incorrect NULL placement for {field.name}")
+    order_domains: Mapping[str, FeishuSortValueDomain] = MappingProxyType(
+        {
+            NATIVE_VALUE_ORDER: "native",
+            SUBGENRE_RECORD_TYPE_ORDER_REFERENCE: "record_type",
+            QUALITY_RECORD_TYPE_ORDER_REFERENCE: "record_type",
+            "recommendation_display_order": "recommendation",
+            "confidence_display_order": "confidence",
+            "risk_severity_display_order": "risk_severity",
+            "launch_horizon_display_order": "launch_horizon",
+            "category_fit_state_display_order": "category_fit_state",
+        }
+    )
+    expected_domain = order_domains[sort_spec.order_reference]
+    if field.sort_domain == "list_text":
+        raise ValueError(f"{label} cannot sort a list-valued text field")
+    if expected_domain != field.sort_domain:
+        raise ValueError(f"{label} order reference is incompatible with {field.name}")
+    if sort_spec.order_reference == SUBGENRE_RECORD_TYPE_ORDER_REFERENCE and table_key != "theme_subgenre_fit":
+        raise ValueError(f"{label} uses the subgenre record-type order on another table")
+    if sort_spec.order_reference == QUALITY_RECORD_TYPE_ORDER_REFERENCE and table_key != "metric_definitions_data_quality":
+        raise ValueError(f"{label} uses the quality record-type order on another table")
 
 
 def _validate_metric_definition_specs() -> None:
@@ -3184,13 +4033,33 @@ def _validate_metric_definition_specs() -> None:
         raise ValueError("metric-definition registry must not be empty")
     metric_codes = tuple(spec.metric_code for spec in FEISHU_METRIC_DEFINITION_SPECS)
     _require_unique(metric_codes, label="metric-definition codes")
+    if set(metric_codes) != set(FEISHU_REQUIRED_METRIC_CODES):
+        raise ValueError("metric-definition code set is not frozen")
+    if len(metric_codes) != len(FEISHU_REQUIRED_METRIC_CODES):
+        raise ValueError("metric-definition code count is not frozen")
     for spec in FEISHU_METRIC_DEFINITION_SPECS:
         _require_non_empty(spec.metric_code, label="metric-definition code")
         _require_non_empty(spec.business_label, label=f"business label for {spec.metric_code}")
         _require_non_empty(spec.policy_or_contract_version, label=f"policy version for {spec.metric_code}")
+        if spec.policy_or_contract_version != FEISHU_BUSINESS_CONTRACT_VERSION:
+            raise ValueError(f"metric definition policy version is not FEISHU004_V1: {spec.metric_code}")
+        for label, value in (
+            ("definition", spec.definition),
+            ("unit", spec.unit),
+            ("NULL meaning", spec.null_meaning),
+            ("known limitation", spec.known_limitation),
+        ):
+            _require_non_empty(value, label=f"{label} for {spec.metric_code}")
+        if not isinstance(spec.role_visibility, tuple) or not spec.role_visibility:
+            raise ValueError(f"metric definition role visibility is not frozen: {spec.metric_code}")
+        _require_unique(spec.role_visibility, label=f"role visibility for {spec.metric_code}")
+        if any(role not in CANONICAL_ROLE_KEYS for role in spec.role_visibility):
+            raise ValueError(f"metric definition uses an unknown role: {spec.metric_code}")
+        if any(token in spec.metric_code.lower() for token in ("investment", "composite")):
+            raise ValueError(f"metric definition introduces a prohibited score: {spec.metric_code}")
         if spec.technical_source_table not in FEISHU_TYPED_SOURCE_FIELD_REGISTRY:
             raise ValueError(f"metric definition uses an unknown typed source table: {spec.metric_code}")
-        if not spec.technical_source_fields:
+        if not isinstance(spec.technical_source_fields, tuple) or not spec.technical_source_fields:
             raise ValueError(f"metric definition has no source fields: {spec.metric_code}")
         for field_name in spec.technical_source_fields:
             if field_name not in FEISHU_TYPED_SOURCE_FIELD_REGISTRY[spec.technical_source_table]:
@@ -3209,6 +4078,9 @@ def _validate_data_quality_specs() -> None:
     actual_codes = tuple(spec.quality_code for spec in FEISHU_DATA_QUALITY_STATUS_SPECS)
     if actual_codes != expected_codes:
         raise ValueError("data-quality code set is not frozen")
+    if FEISHU_DATA_QUALITY_STATUS_VALUES != ("complete", "partial", "unavailable"):
+        raise ValueError("data-quality statuses must exclude not_applicable")
+    expected_rules = FEISHU_QUALITY_STATUS_RULES
     for spec in FEISHU_DATA_QUALITY_STATUS_SPECS:
         if spec.source_table not in FEISHU_TYPED_SOURCE_FIELD_REGISTRY:
             raise ValueError(f"data-quality source table is not typed: {spec.quality_code}")
@@ -3221,11 +4093,89 @@ def _validate_data_quality_specs() -> None:
             raise ValueError(f"data-quality observed-count source is invalid: {spec.quality_code}")
         if spec.inspected_timestamp_source_field not in source_fields:
             raise ValueError(f"data-quality timestamp source is invalid: {spec.quality_code}")
+        _require_non_empty(
+            spec.affected_source_or_metric,
+            label=f"affected source or metric for {spec.quality_code}",
+        )
+        if spec.count_bounds_rule != FEISHU_QUALITY_COUNT_BOUNDS_RULE:
+            raise ValueError(f"data-quality count bounds are not frozen: {spec.quality_code}")
+        if spec.coverage_rule != FEISHU_QUALITY_COVERAGE_RULE:
+            raise ValueError(f"data-quality coverage rule is not frozen: {spec.quality_code}")
+        if spec.status_rules != expected_rules:
+            raise ValueError(f"data-quality status rules are not frozen: {spec.quality_code}")
+        if any(rule.status == "not_applicable" for rule in spec.status_rules):
+            raise ValueError(f"data-quality status uses not_applicable: {spec.quality_code}")
+        if any(
+            token in rule.predicate.lower()
+            for rule in spec.status_rules
+            for token in ("1000", "sample cap")
+        ):
+            raise ValueError(f"data-quality status rule uses a sample-cap denominator: {spec.quality_code}")
         if spec.coverage_derivation_code != "quality_coverage_ratio_from_counts":
             raise ValueError(f"data-quality coverage derivation is not frozen: {spec.quality_code}")
         if spec.status_derivation_code != "quality_status_from_counts":
             raise ValueError(f"data-quality status derivation is not frozen: {spec.quality_code}")
         _require_non_empty(spec.limitation, label=f"limitation for {spec.quality_code}")
+
+
+def _expected_identity_specs(table_key: str) -> tuple[FeishuRecordIdentitySpec, ...]:
+    expected: Mapping[str, tuple[FeishuRecordIdentitySpec, ...]] = MappingProxyType(
+        {
+            "theme_decision_overview": (
+                FeishuRecordIdentitySpec(THEME_DECISION_OVERVIEW_IDENTITY_FIELDS),
+            ),
+            "theme_monthly_history": (
+                FeishuRecordIdentitySpec(THEME_MONTHLY_HISTORY_IDENTITY_FIELDS),
+            ),
+            "theme_subgenre_fit": (
+                FeishuRecordIdentitySpec(CATEGORY_FIT_RECORD_IDENTITY_FIELDS, "category_fit"),
+                FeishuRecordIdentitySpec(
+                    MIGRATION_HYPOTHESIS_RECORD_IDENTITY_FIELDS,
+                    "migration_hypothesis",
+                ),
+            ),
+            "representative_game_evidence": (
+                FeishuRecordIdentitySpec(REPRESENTATIVE_GAME_MANAGED_KEY_FIELDS),
+            ),
+            "metric_definitions_data_quality": (
+                FeishuRecordIdentitySpec(METRIC_DEFINITION_IDENTITY_FIELDS, "metric_definition"),
+                FeishuRecordIdentitySpec(
+                    DATA_QUALITY_STATUS_IDENTITY_FIELDS,
+                    "data_quality_status",
+                ),
+            ),
+        }
+    )
+    return expected[table_key]
+
+
+def _validate_identity_specs(
+    table: FeishuBusinessTableSpec,
+    field_names: tuple[str, ...],
+) -> None:
+    if not isinstance(table.identity_specs, tuple) or not table.identity_specs:
+        raise ValueError(f"table {table.key} must define identity specs")
+    if table.identity_specs != _expected_identity_specs(table.key):
+        raise ValueError(f"table {table.key} identity specs are not frozen")
+    for identity in table.identity_specs:
+        if not isinstance(identity.identity_fields, tuple) or not identity.identity_fields:
+            raise ValueError(f"table {table.key} identity fields must be a non-empty tuple")
+        _require_unique(identity.identity_fields, label=f"identity fields for {table.key}")
+        if any(field_name not in field_names for field_name in identity.identity_fields):
+            raise ValueError(f"table {table.key} identity field does not exist")
+        if table.record_types:
+            if identity.record_type not in table.record_types:
+                raise ValueError(f"table {table.key} identity record type is not declared")
+            if "record_type" not in identity.identity_fields:
+                raise ValueError(f"table {table.key} typed identity must include record_type")
+        elif identity.record_type is not None:
+            raise ValueError(f"table {table.key} single identity must not define record_type")
+    if table.record_types:
+        identity_record_types = tuple(identity.record_type for identity in table.identity_specs)
+        if identity_record_types != table.record_types:
+            raise ValueError(f"table {table.key} must define exactly one identity per record type")
+    elif len(table.identity_specs) != 1:
+        raise ValueError(f"table {table.key} must define exactly one identity")
 
 
 def _validate_table(table: FeishuBusinessTableSpec) -> None:
@@ -3242,6 +4192,8 @@ def _validate_table(table: FeishuBusinessTableSpec) -> None:
         _require_non_empty(value, label=f"{label} for table {table.key}")
     if not table.source_models or not table.source_tables:
         raise ValueError(f"table {table.key} must define typed models and source tables")
+    if table.stale_record_policy != "fail_before_write":
+        raise ValueError(f"table {table.key} stale-record policy must be fail_before_write")
     _require_unique(table.source_tables, label=f"source tables for {table.key}")
     if any(source not in ALLOWED_FEISHU_SOURCE_TABLES for source in table.source_tables):
         raise ValueError(f"table {table.key} contains an unaccepted source table")
@@ -3256,6 +4208,7 @@ def _validate_table(table: FeishuBusinessTableSpec) -> None:
         raise ValueError(f"table {table.key} must define fields")
     field_names = tuple(field.name for field in table.fields)
     _require_unique(field_names, label=f"field names for {table.key}")
+    _validate_identity_specs(table, field_names)
     for field in table.fields:
         _validate_field(field, table)
     orders = tuple(sorted(field.display_order for field in table.fields))
@@ -3275,8 +4228,14 @@ def _validate_table(table: FeishuBusinessTableSpec) -> None:
         field_name not in field_names for field_name in table.latest_month_fields
     ):
         raise ValueError(f"table {table.key} latest-month field does not exist")
+    fields_by_name = {field.name: field for field in table.fields}
     for sort_spec in table.stable_sort_specs:
-        _validate_sort_spec(sort_spec, field_names, label=f"stable sort for {table.key}")
+        _validate_sort_spec(
+            sort_spec,
+            fields_by_name,
+            label=f"stable sort for {table.key}",
+            table_key=table.key,
+        )
     _require_unique(table.owning_roles, label=f"owning roles for {table.key}")
     if not table.owning_roles:
         raise ValueError(f"table {table.key} must define owning roles")
@@ -3369,7 +4328,10 @@ def _validate_role_view(
     _require_non_empty(role.key, label="role key")
     if role.source_table not in table_specs:
         raise ValueError(f"role {role.key} must use a canonical business table")
-    table_field_names = {field.name for field in table_specs[role.source_table].fields}
+    table_field_specs = {
+        field.name: field for field in table_specs[role.source_table].fields
+    }
+    table_field_names = set(table_field_specs)
     for label, values in (
         ("visible fields", role.visible_fields),
         ("required filters", role.required_filters),
@@ -3392,10 +4354,21 @@ def _validate_role_view(
             raise ValueError(f"role {role.key} {label} reference a missing field")
     if any(path not in table_specs for path in role.expected_drill_down_path):
         raise ValueError(f"role {role.key} drill-down path references a missing table")
+    for label, values in (
+        ("required filter fields", role.required_filters),
+        ("grouping fields", role.groupings),
+    ):
+        if any(table_field_specs[value].sort_domain == "list_text" for value in values):
+            raise ValueError(f"role {role.key} {label} cannot use list-valued text fields")
     if tuple(sort_spec.field_name for sort_spec in role.sort_specs) != role.required_sort:
         raise ValueError(f"role {role.key} sort fields and order specs disagree")
     for sort_spec in role.sort_specs:
-        _validate_sort_spec(sort_spec, table_field_names, label=f"role {role.key} sort")
+        _validate_sort_spec(
+            sort_spec,
+            table_field_specs,
+            label=f"role {role.key} sort",
+            table_key=role.source_table,
+        )
 
 
 def _validate_notification_card(
@@ -3413,28 +4386,126 @@ def _validate_notification_card(
         raise ValueError("notification card status must remain reference-only")
     if card.presentation_url_configuration_key not in configuration_names:
         raise ValueError("notification card URL must use a frozen configuration key")
-    if "generated_at" not in card.required_fields:
-        raise ValueError("notification card must include generated timestamp")
+    expected_required_fields = (
+        "target_month",
+        "scope_statement",
+        "total_theme_count",
+        "recommendation_distribution",
+        "confidence_distribution",
+        "prioritize_validation_count",
+        "deprioritized_count",
+        "high_severity_risk_theme_count",
+        "attention_items",
+        "presentation_url",
+        "generated_at",
+    )
+    if card.required_fields != expected_required_fields:
+        raise ValueError("notification card field registry is not frozen")
     if card.attention_list_max_items != 5:
         raise ValueError("notification card attention-list maximum must remain five")
-    expected_sort_fields = ("recommendation", "confidence", "risk_severities", "game_theme")
+    expected_sort_fields = (
+        "recommendation",
+        "confidence",
+        "highest_risk_severity",
+        "game_theme",
+    )
     if card.attention_list_sort != expected_sort_fields:
         raise ValueError("notification card attention-list fields are not frozen")
     if tuple(spec.field_name for spec in card.attention_list_sort_specs) != expected_sort_fields:
         raise ValueError("notification card attention-list sort specs are not frozen")
-    overview_fields = {field.name for field in table_specs[card.source_table].fields}
+    expected_attention_sort_specs = (
+        FeishuSortSpec(
+            "recommendation",
+            order_reference="recommendation_display_order",
+            null_placement="not_applicable",
+        ),
+        FeishuSortSpec(
+            "confidence",
+            order_reference="confidence_display_order",
+            direction="descending",
+            null_placement="not_applicable",
+        ),
+        FeishuSortSpec(
+            "highest_risk_severity",
+            order_reference="risk_severity_display_order",
+            null_placement="last",
+        ),
+        FeishuSortSpec("game_theme", null_placement="not_applicable"),
+    )
+    if card.attention_list_sort_specs != expected_attention_sort_specs:
+        raise ValueError("notification card attention-list order is not frozen")
+    overview_field_specs = {
+        field.name: field for field in table_specs[card.source_table].fields
+    }
     for sort_spec in card.attention_list_sort_specs:
-        _validate_sort_spec(sort_spec, overview_fields, label="notification card attention list")
+        _validate_sort_spec(
+            sort_spec,
+            overview_field_specs,
+            label="notification card attention list",
+            table_key=card.source_table,
+        )
+    expected_card_sources: Mapping[str, tuple[str, tuple[str, ...]]] = MappingProxyType(
+        {
+            "target_month": ("theme_decision_overview", ("period_start",)),
+            "scope_statement": ("theme_decision_overview", ("market_scope_statement",)),
+            "total_theme_count": ("theme_decision_overview", ("game_theme",)),
+            "recommendation_distribution": (
+                "theme_decision_overview",
+                ("recommendation",),
+            ),
+            "confidence_distribution": ("theme_decision_overview", ("confidence",)),
+            "prioritize_validation_count": (
+                "theme_decision_overview",
+                ("recommendation",),
+            ),
+            "deprioritized_count": ("theme_decision_overview", ("recommendation",)),
+            "high_severity_risk_theme_count": (
+                "theme_decision_overview",
+                ("game_theme", "high_severity_risk_count"),
+            ),
+            "attention_items": (
+                "theme_decision_overview",
+                ("recommendation", "confidence", "highest_risk_severity", "game_theme"),
+            ),
+            "presentation_url": (
+                FEISHU_PRESENTATION_CONFIGURATION_SOURCE_TABLE,
+                ("APP_FEISHU_V2_PRESENTATION_URL",),
+            ),
+            "generated_at": ("theme_decision_overview", ("calculated_at",)),
+        }
+    )
+    if tuple(field.field_name for field in card.field_specs) != expected_required_fields:
+        raise ValueError("notification card source-field registry is not frozen")
+    for field_spec in card.field_specs:
+        expected_source = expected_card_sources[field_spec.field_name]
+        if (field_spec.source_table, field_spec.source_fields) != expected_source:
+            raise ValueError(
+                f"notification card source mapping is not frozen: {field_spec.field_name}"
+            )
+        if not isinstance(field_spec.source_fields, tuple) or not field_spec.source_fields:
+            raise ValueError(f"notification card source fields are missing: {field_spec.field_name}")
+        _require_non_empty(
+            field_spec.aggregation_or_derivation,
+            label=f"notification card derivation for {field_spec.field_name}",
+        )
+        _require_non_empty(
+            field_spec.null_behavior,
+            label=f"notification card NULL behavior for {field_spec.field_name}",
+        )
+        if field_spec.source_table == card.source_table:
+            if any(source_field not in overview_field_specs for source_field in field_spec.source_fields):
+                raise ValueError(
+                    f"notification card uses an unknown overview source field: {field_spec.field_name}"
+                )
+        elif field_spec.source_table != FEISHU_PRESENTATION_CONFIGURATION_SOURCE_TABLE:
+            raise ValueError(f"notification card uses an unsupported source table: {field_spec.field_name}")
     _require_non_empty(card.attention_list_inclusion_rule, label="notification card inclusion rule")
     inclusion_rule = card.attention_list_inclusion_rule.lower()
-    for required_term in (
-        "period_start",
-        "recommendation",
-        "risk_severities",
-        "no new score",
-    ):
-        if required_term not in inclusion_rule and required_term != "no new score":
-            raise ValueError("notification card inclusion rule must use existing decision fields")
+    for required_term in ("period_start", "recommendation", "high_severity_risk_count"):
+        if required_term not in inclusion_rule:
+            raise ValueError("notification card inclusion rule must use existing scalar decision fields")
+    if "risk_severities" in inclusion_rule or "risk_codes" in inclusion_rule:
+        raise ValueError("notification card must not use serialized risk fields for filtering")
     if "new score" not in " ".join(card.limitations).lower():
         raise ValueError("notification card must prohibit a new score")
 
@@ -3571,6 +4642,7 @@ __all__ = [
     "CANONICAL_NOTIFICATION_CARD_KEY",
     "CANONICAL_ROLE_KEYS",
     "CATEGORY_FIT_IDENTITY_FIELDS",
+    "CATEGORY_FIT_RECORD_IDENTITY_FIELDS",
     "DATA_QUALITY_STATUS_IDENTITY_FIELDS",
     "FEISHU_BUSINESS_CONTRACT_VERSION",
     "FEISHU_ALLOWED_ORDER_REFERENCES",
@@ -3583,6 +4655,10 @@ __all__ = [
     "FEISHU_DATA_QUALITY_CODES",
     "FEISHU_DATA_QUALITY_STATUS_SPECS",
     "FEISHU_DATA_QUALITY_STATUS_VALUES",
+    "FEISHU_QUALITY_COUNT_BOUNDS_RULE",
+    "FEISHU_QUALITY_COVERAGE_RULE",
+    "FEISHU_QUALITY_RECORD_TYPE_DISPLAY_ORDER",
+    "FEISHU_QUALITY_STATUS_RULES",
     "FEISHU_DOWNLOADS_FORMATTER",
     "FEISHU_DASHBOARD_SETUP_STATUS",
     "FEISHU_LAUNCH_HORIZON_DISPLAY_ORDER",
@@ -3590,24 +4666,34 @@ __all__ = [
     "FEISHU_NOTIFICATION_CARD_STATUS",
     "FEISHU_OPERATIONAL_WRITE_BATCH_SIZE",
     "FEISHU_ORDINARY_NUMBER_FORMATTER",
+    "FEISHU_PRESENTATION_CONFIGURATION_SOURCE_TABLE",
+    "FEISHU_REQUIRED_METRIC_CODES",
+    "FEISHU_NATIVE_VALUE_ORDER",
     "FEISHU_PRESENTATION_METADATA_SOURCE_TABLE",
     "FEISHU_RATIO_FORMATTER",
     "FEISHU_RECOMMENDATION_DISPLAY_ORDER",
     "FEISHU_RISK_SEVERITY_DISPLAY_ORDER",
+    "FEISHU_SUBGENRE_RECORD_TYPE_DISPLAY_ORDER",
     "FEISHU_SOURCE_FIELD_REGISTRY",
     "FEISHU_SOURCE_MODEL_NAMES_BY_TABLE",
     "FEISHU_TYPED_SOURCE_FIELD_REGISTRY",
     "FEISHU_TYPED_SOURCE_MODEL_REGISTRY",
     "METRIC_DEFINITION_IDENTITY_FIELDS",
     "MIGRATION_HYPOTHESIS_IDENTITY_FIELDS",
+    "MIGRATION_HYPOTHESIS_RECORD_IDENTITY_FIELDS",
     "REPRESENTATIVE_GAME_MANAGED_KEY_FIELDS",
     "THEME_DECISION_OVERVIEW_IDENTITY_FIELDS",
     "THEME_MONTHLY_HISTORY_IDENTITY_FIELDS",
     "FEISHU_METRIC_DEFINITION_SPECS",
+    "NATIVE_VALUE_ORDER",
+    "QUALITY_RECORD_TYPE_DISPLAY_ORDER",
+    "QUALITY_RECORD_TYPE_ORDER_REFERENCE",
     "CONFIDENCE_DISPLAY_ORDER",
     "LAUNCH_HORIZON_DISPLAY_ORDER",
     "RECOMMENDATION_DISPLAY_ORDER",
     "RISK_SEVERITY_DISPLAY_ORDER",
+    "SUBGENRE_RECORD_TYPE_DISPLAY_ORDER",
+    "SUBGENRE_RECORD_TYPE_ORDER_REFERENCE",
     "FeishuBusinessDeliveryContract",
     "FeishuBusinessFieldSpec",
     "FeishuBusinessFieldSourceSpec",
@@ -3616,7 +4702,10 @@ __all__ = [
     "FeishuConfigurationKeySpec",
     "FeishuDashboardSpec",
     "FeishuDataQualityStatusSpec",
+    "FeishuNotificationCardFieldSpec",
     "FeishuMetricDefinitionSpec",
+    "FeishuQualityStatusRuleSpec",
+    "FeishuRecordIdentitySpec",
     "FeishuNotificationCardSpec",
     "FeishuRoleViewSpec",
     "FeishuSortSpec",

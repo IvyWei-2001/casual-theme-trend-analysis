@@ -113,9 +113,15 @@ presentation derivation; otherwise the named source is the exact typed field.
 | 28 | `source_policy_references` | text | `ThemeDecisionSummary.source_policy_references` | unavailable stays NULL / deterministic text |
 | 29 | `calculated_at` | date-time | `ThemeDecisionSummary.calculated_at` | unavailable stays NULL / `yyyy-MM-dd HH:mm` |
 | 30 | `is_latest_month` | checkbox | D: maximum accepted `period_start` | always boolean / checkbox |
+| 31 | `highest_risk_severity` | text | D: highest child-risk severity using high > medium > low | NULL when no compatible child risk evidence exists / plain |
+| 32 | `high_severity_risk_count` | number | D: count of child risks with severity `high` | NULL when risk evidence is unreadable; zero when risks exist without a high risk / `0` |
 
 Stable sort is `scope_name ASC, period_start DESC, recommendation ASC by
-`recommendation_display_order`, `game_theme` ASC.  The latest month is the maximum accepted `period_start`; older
+`recommendation_display_order`, `game_theme` ASC`; these non-NULL identity
+fields use `not_applicable` NULL placement.  `highest_risk_severity` and
+`high_severity_risk_count` are scalar presentation fields for filters,
+groupings, and attention cards; serialized `risk_severities` is not a sort or
+filter field.  The latest month is the maximum accepted `period_start`; older
 rows remain historical evidence.  Owning roles are executive publishing,
 market intelligence, operations, and analysts.  Traceability fields are the
 technical key, scope and period identity, theme, decision policy version, and
@@ -166,6 +172,15 @@ not a V2 investment score and no new composite score is exposed.
 | 63 | `monetization_observability_status` | text | D: stored candidate distribution and observable-Revenue coverage | unavailable stays NULL / plain |
 | 64-65 | `model_policy_version`, `monetization_policy_version` | text | accepted model and monetization typed rows | unavailable stays NULL / plain |
 | 66 | `calculated_at` | date-time | accepted monthly typed row timestamp | unavailable stays NULL / `yyyy-MM-dd HH:mm` |
+| 67 | `downloads_top_10_product_share` | number | `ThemeMarketStructureMetric.downloads_top_10_product_share` | NULL remains unavailable / `0.00%` |
+| 68 | `downloads_product_hhi` | number | `ThemeMarketStructureMetric.downloads_product_hhi` | NULL remains unavailable / `0.0000` |
+| 69 | `observable_revenue_top_10_product_share` | number | `ThemeMarketStructureMetric.revenue_usd_top_10_product_share` | NULL remains unavailable / `0.00%` |
+| 70 | `observable_revenue_product_hhi` | number | `ThemeMarketStructureMetric.revenue_usd_product_hhi` | NULL remains unavailable / `0.0000` |
+| 71 | `top_3_publisher_product_share` | number | `ThemeMarketStructureMetric.top_3_publisher_product_share` | NULL remains unavailable / `0.00%` |
+| 72 | `publisher_product_hhi` | number | `ThemeMarketStructureMetric.publisher_product_hhi` | NULL remains unavailable / `0.0000` |
+| 73-74 | `downloads_decomposition_complete`, `observable_revenue_decomposition_complete` | checkbox | `ThemeGrowthSourceMetric.downloads_decomposition_complete`, `revenue_usd_decomposition_complete` | NULL remains unavailable / checkbox |
+| 75-77 | `downloads_market_new_entry_positive_contribution_share`, `downloads_continuing_positive_contribution_share`, `downloads_top_10_positive_contribution_share` | number | exact `ThemeGrowthSourceMetric` positive-contribution shares | NULL remains unavailable / `0.00%` |
+| 78-80 | `observable_revenue_market_new_entry_positive_contribution_share`, `observable_revenue_continuing_positive_contribution_share`, `observable_revenue_top_10_positive_contribution_share` | number | exact `ThemeGrowthSourceMetric.revenue_usd_*_positive_contribution_share` fields | NULL remains unavailable / `0.00%` |
 
 Owning roles are market intelligence, executive publishing, operations, and
 analysts.  Stable sort is `scope_name, period_start, game_theme, cadence`.
@@ -192,7 +207,10 @@ uses `game_subgenre`, while migration uses
 `validated_source_game_subgenre` plus `target_observed_game_subgenre`.
 Synchronization includes both populations.  Stable sort is
 `scope_name ASC, period_start DESC, game_theme ASC, record_type ASC by
-category_fit_state_display_order`.
+subgenre_record_type_display_order, fit_state ASC by
+category_fit_state_display_order`; nullable fields sort last.  The
+`category_fit_state_display_order` reference applies only to `fit_state`, not
+to `record_type`.
 
 | Order | Field | Type | Source / derivation | NULL / formatter |
 | ---: | --- | --- | --- | --- |
@@ -298,10 +316,10 @@ required in business-facing role views.
 
 | Role key | Source table | Visible fields | Required filters | Required sort | Groupings | Drill-down path | Hidden technical fields | Limitations |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `executive_publishing` | Theme Decision Overview | `period_start`, `game_theme`, `recommendation`, `primary_reason_code`, `next_validation_action_code`, `confidence`, `market_size_band`, `growth_quality_state`, `competitive_structure_risk_band`, `category_fit_summary`, `t_plus_1_evidence_state`, `t_plus_2_evidence_state`, `t_plus_3_evidence_state` | `is_latest_month`, `scope_name`, `recommendation` | `recommendation` ASC by `recommendation_display_order`, `confidence` DESC by `confidence_display_order`, `game_theme` ASC | `recommendation`, `confidence`, `risk_severities` | overview -> history -> representative evidence | `technical_key`, `source_policy_references`, `decision_policy_version`, `scope_name`, `cadence`, `period_end` | theme exploration only; no Product Greenlight or forecast |
+| `executive_publishing` | Theme Decision Overview | `period_start`, `game_theme`, `recommendation`, `primary_reason_code`, `next_validation_action_code`, `confidence`, `market_size_band`, `growth_quality_state`, `competitive_structure_risk_band`, `category_fit_summary`, `highest_risk_severity`, `high_severity_risk_count`, `t_plus_1_evidence_state`, `t_plus_2_evidence_state`, `t_plus_3_evidence_state` | `is_latest_month`, `scope_name`, `recommendation` | `recommendation` ASC by `recommendation_display_order`, `confidence` DESC by `confidence_display_order`, `game_theme` ASC | `recommendation`, `confidence`, `highest_risk_severity` | overview -> history -> representative evidence | `technical_key`, `source_policy_references`, `decision_policy_version`, `scope_name`, `cadence`, `period_end` | theme exploration only; no Product Greenlight or forecast |
 | `market_intelligence` | Theme Monthly History | `period_start`, `game_theme`, `product_count`, `product_share`, `downloads_sum`, `downloads_share`, `observable_revenue_usd_sum`, `observable_revenue_share`, `has_previous_month`, `market_new_entry_count`, `market_new_entry_share`, `theme_entry_count`, `theme_exit_count`, `continuing_theme_product_count`, `top_100_turnover_rate`, `top_500_turnover_rate`, `downloads_current_coverage_count`, `downloads_current_sum`, `downloads_mom_growth_rate`, `downloads_market_new_entry_share_of_current`, `downloads_continuing_contribution`, `downloads_theme_entry_contribution`, `downloads_theme_exit_contribution`, `observable_revenue_current_coverage_count`, `observable_revenue_current_sum`, `observable_revenue_mom_growth_rate`, `observable_revenue_market_new_entry_share_of_current`, `observable_revenue_continuing_contribution`, `observable_revenue_theme_entry_contribution`, `observable_revenue_theme_exit_contribution`, `lifecycle_stage`, `direction_6m`, `direction_12m`, `direction_36m`, `stability_band_6m`, `stability_band_12m`, `stability_band_36m`, `seasonality_history_month_count`, `seasonality_complete_year_count`, `downloads_peak_calendar_month`, `downloads_trough_calendar_month`, `downloads_seasonality_amplitude`, `observable_revenue_peak_calendar_month`, `observable_revenue_trough_calendar_month`, `observable_revenue_seasonality_amplitude`, `legacy_6m_momentum_score` | `scope_name`, `period_start`, `game_theme` | `period_start` DESC, `game_theme` ASC | `period_start`, `game_theme`, `lifecycle_stage` | history -> evidence -> metric/quality | `technical_key`, `cadence`, `period_end`, `model_policy_version`, `monetization_policy_version` | legacy 6M Momentum is baseline; NULL is not zero |
-| `product_rd` | Theme x Sub-genre Fit | `period_start`, `game_theme`, `record_type`, `game_subgenre`, `fit_state`, `observation_month_count`, `target_month_product_count`, `validated_source_game_subgenre`, `target_observed_game_subgenre`, `hypothesis_status`, `supporting_evidence_codes`, `risk_limitation_codes`, `requires_product_validation` | `period_start`, `game_theme`, `record_type`, `game_subgenre` | `record_type` ASC by `category_fit_state_display_order`, `game_theme` ASC, `game_subgenre` ASC, `validated_source_game_subgenre` ASC, `target_observed_game_subgenre` ASC | `record_type`, `fit_state`, `hypothesis_status` | fit -> representative evidence -> history | `technical_key`, `scope_name`, `cadence`, `period_end`, `decision_policy_version` | migration requires product validation |
-| `operations` | Theme Decision Overview | `period_start`, `game_theme`, `recommendation`, `next_validation_action_code`, `confidence`, `t_plus_1_evidence_state`, `t_plus_1_confidence`, `t_plus_2_evidence_state`, `t_plus_2_confidence`, `t_plus_3_evidence_state`, `t_plus_3_confidence`, `risk_codes`, `risk_severities` | `is_latest_month`, `scope_name`, `confidence`, `risk_severities` | `period_start` DESC, `risk_severities` ASC by `risk_severity_display_order`, `game_theme` ASC | `t_plus_1_evidence_state`, `t_plus_2_evidence_state`, `t_plus_3_evidence_state` | overview -> history -> metric/quality | `technical_key`, `source_policy_references`, `decision_policy_version`, `cadence`, `period_end` | evidence does not decide launch timing or Greenlight |
+| `product_rd` | Theme x Sub-genre Fit | `period_start`, `game_theme`, `record_type`, `game_subgenre`, `fit_state`, `observation_month_count`, `target_month_product_count`, `validated_source_game_subgenre`, `target_observed_game_subgenre`, `hypothesis_status`, `supporting_evidence_codes`, `risk_limitation_codes`, `requires_product_validation` | `period_start`, `game_theme`, `record_type`, `game_subgenre` | `record_type` ASC by `subgenre_record_type_display_order`, `fit_state` ASC by `category_fit_state_display_order`, `game_theme` ASC, `game_subgenre` ASC, `validated_source_game_subgenre` ASC, `target_observed_game_subgenre` ASC; NULL last | `record_type`, `fit_state`, `hypothesis_status` | fit -> representative evidence -> history | `technical_key`, `scope_name`, `cadence`, `period_end`, `decision_policy_version` | migration requires product validation |
+| `operations` | Theme Decision Overview | `period_start`, `game_theme`, `recommendation`, `next_validation_action_code`, `confidence`, `t_plus_1_evidence_state`, `t_plus_1_confidence`, `t_plus_2_evidence_state`, `t_plus_2_confidence`, `t_plus_3_evidence_state`, `t_plus_3_confidence`, `risk_codes`, `highest_risk_severity`, `high_severity_risk_count` | `is_latest_month`, `scope_name`, `confidence`, `highest_risk_severity` | `period_start` DESC, `highest_risk_severity` ASC by `risk_severity_display_order`, `game_theme` ASC; NULL last for risk severity | `t_plus_1_evidence_state`, `t_plus_2_evidence_state`, `t_plus_3_evidence_state`, `highest_risk_severity` | overview -> history -> metric/quality | `technical_key`, `source_policy_references`, `decision_policy_version`, `cadence`, `period_end` | evidence does not decide launch timing or Greenlight |
 | `analyst` | Metric Definitions and Data Quality | `record_type`, `metric_code`, `business_label`, `technical_source_field`, `definition`, `unit`, `source_table_name`, `policy_or_contract_version`, `null_meaning`, `known_limitation`, `role_visibility`, `scope_name`, `cadence`, `covered_month_or_range`, `quality_code`, `status`, `expected_count`, `observed_count`, `coverage`, `inspected_at` | `record_type`, `scope_name`, `covered_month_or_range`, `status` | `record_type` ASC, `metric_code` ASC, `quality_code` ASC, `covered_month_or_range` ASC | `record_type`, `source_table_name`, `status` | definitions/quality -> history -> decision | `technical_key` | traceability and quality evidence is not recalculation |
 
 ## 6. Monthly notification-card contract
@@ -320,8 +338,8 @@ Theme Decision Overview.  The card contains:
 - total theme count;
 - recommendation distribution;
 - confidence distribution;
-- count of prioritize-validation themes;
-- count of deprioritized themes;
+- `prioritize_validation_count`;
+- `deprioritized_count`;
 - count of themes with high-severity risks;
 - a bounded deterministic attention list built only from existing DECISION-001
   fields;
@@ -331,11 +349,12 @@ Theme Decision Overview.  The card contains:
 Attention items are included only when the row is from the latest accepted
 `period_start` and its existing `recommendation` is
 `prioritize_validation`, `selective_validation`, or `small_experiment`, or
-its existing `risk_severities` contains `high`.  The list is capped at five
-items.  Sorting is exactly `recommendation` ASC by
-`recommendation_display_order`, `confidence` ASC by `confidence_display_order`,
-`risk_severities` ASC by `risk_severity_display_order`, and `game_theme` ASC.
-No new score selects attention items.  The URL comes from
+its scalar `high_severity_risk_count` is greater than zero.  The list is
+capped at five items.  Sorting is exactly `recommendation` ASC by
+`recommendation_display_order`, `confidence` DESC by `confidence_display_order`
+(high first), `highest_risk_severity` ASC by `risk_severity_display_order`, and
+`game_theme` ASC.  Serialized `risk_severities` is not used for filtering or
+sorting.  No new score selects attention items.  The URL comes from
 `APP_FEISHU_V2_PRESENTATION_URL`; it is never constructed from or logged with
 a secret app token.
 
@@ -433,10 +452,23 @@ metadata, HTTP, and invented foreign-model fields are never valid sources.
 Stable sort fields, latest-month fields, visible fields, hidden technical
 fields, required filters, groupings, drill-down targets, and notification
 attention fields are all validated against their owning table schemas.  Sort
-orders use the immutable references `recommendation_display_order`,
+orders use `native_value_order`, `subgenre_record_type_display_order`,
+`quality_record_type_display_order`, `recommendation_display_order`,
 `confidence_display_order`, `risk_severity_display_order`,
-`launch_horizon_display_order`, and `category_fit_state_display_order` where
-the contract calls for them.
+`launch_horizon_display_order`, and `category_fit_state_display_order` only
+where the field domain permits them.  Every sort has explicit
+`null_placement`; non-NULL identity fields use `not_applicable`, and nullable
+dual-type fields use `last`.  A list-valued text serialization cannot use a
+scalar enum order.
+
+Every derivation source specification also freezes tuple-valued
+`source_fields` and key/value `parameters`.  The validator rejects missing or
+wrong fields, unsupported parameters, wrong source tables, wrong record types,
+and wrong launch horizons.  T+1, T+2, and T+3 fields use
+`horizon_months=1`, `2`, and `3` respectively.  Technical keys use the exact
+identity fields; risk serialization, scalar risk fields, latest flags, source
+policy references, monetization status, and quality counts/coverage/status
+each declare their exact typed inputs.
 
 ### 10.2 Identity and history invariants
 
@@ -446,8 +478,11 @@ and normalized-risk child identities are not appended to that managed key.
 Representative evidence uses exactly the seven storage identity fields
 `(scope_name, cadence, period_start, period_end, game_theme, evidence_type,
 evidence_rank)`; source and unified app IDs are traceability fields only.
-Category-fit and migration rows remain separate record types with their exact
-typed identities.  Metric-definition identity is
+Category-fit and migration rows remain separate record types with identities
+`(record_type, scope_name, cadence, period_start, period_end, game_theme,
+game_subgenre)` and `(record_type, scope_name, cadence, period_start,
+period_end, game_theme, validated_source_game_subgenre,
+target_observed_game_subgenre)`.  Metric-definition identity is
 `(record_type, metric_code, policy_or_contract_version)`.  Data-quality identity
 is `(record_type, scope_name, cadence, covered_month_or_range, quality_code)`.
 
@@ -457,7 +492,31 @@ other accepted source families are exact-identity left joins; missing optional
 evidence remains NULL and does not remove the anchor row.  Each source family
 retains separate `calculated_at` timestamp provenance.
 
-### 10.3 Quality and decision-display invariants
+### 10.3 Metric-definition registry
+
+`FEISHU_METRIC_DEFINITION_SPECS` contains exactly 32 stable metric codes.  Each
+entry has a business label, exact definition, typed source table and source
+fields, unit, `FEISHU004_V1` policy version, NULL meaning, known limitation,
+and an immutable `role_visibility` tuple.  The frozen code set is:
+
+`recommendation`, `confidence`, `market_size_band`,
+`growth_quality_state`, `competitive_structure_risk_band`,
+`category_fit_summary`, `launch_window_evidence_state`, `risk_code`,
+`risk_severity`, `product_count`, `product_share`, `downloads_sum`,
+`downloads_share`, `observable_revenue_usd_sum`, `observable_revenue_share`,
+`downloads_product_hhi`, `observable_revenue_product_hhi`,
+`publisher_product_hhi`, `market_new_entry_share`, `top_500_turnover_rate`,
+`downloads_top_10_positive_contribution_share`,
+`observable_revenue_top_10_positive_contribution_share`, `lifecycle_stage`,
+`stability_band_12m`, `downloads_seasonality_amplitude`,
+`observable_revenue_seasonality_amplitude`, `legacy_6m_momentum_score`,
+`snapshot_count`, `theme_present_count`, `metadata_coverage_count`,
+`units_absolute_coverage_count`, and `revenue_absolute_coverage_count`.
+
+The registry has no composite investment score.  `legacy_6m_momentum_score`
+is only the clearly labeled historical `ThemeTrendScore.trend_score` baseline.
+
+### 10.4 Quality and decision-display invariants
 
 The four quality codes and their stored-count formulas are fixed:
 
@@ -468,9 +527,13 @@ The four quality codes and their stored-count formulas are fixed:
 | `downloads_coverage` | `MonthlyMarketTotal.snapshot_count` | `units_absolute_coverage_count` |
 | `observable_revenue_coverage` | `MonthlyMarketTotal.snapshot_count` | `revenue_absolute_coverage_count` |
 
-Coverage is NULL when the denominator is unavailable or zero.  Allowed status
-values are exactly `complete`, `partial`, `unavailable`, and
-`not_applicable`.  The selected Top-N cap of `1000` is a source-sample
+Counts must satisfy `0 <= observed_count <= expected_count`.  Coverage is
+NULL when `expected_count == 0`, otherwise it is
+`observed_count / expected_count`.  Status rules are exact: `complete` means
+`expected_count > 0 and observed_count == expected_count`; `partial` means
+`expected_count > 0 and 0 < observed_count < expected_count`; and
+`unavailable` means `observed_count == 0`.  `not_applicable` is not an
+emitted status.  The selected Top-N cap of `1000` is a source-sample
 limitation and is never substituted as a coverage denominator.
 
 Risk severity is reported by theme and month.  It is not assigned by launch
@@ -479,7 +542,20 @@ Display orders are deterministic: recommendation policy order, confidence
 display order, risk-severity display order, launch-horizon order, and
 category-fit-state order, as applicable; no new score is introduced.
 
-The notification attention list uses only existing decision fields, includes
-latest-period rows meeting the frozen recommendation-or-high-risk rule, is
-capped at five items, and uses the frozen recommendation/confidence/risk/theme
+The notification card field registry is exact:
+`target_month`, `scope_statement`, `total_theme_count`,
+`recommendation_distribution`, `confidence_distribution`,
+`prioritize_validation_count`, `deprioritized_count`,
+`high_severity_risk_theme_count`, `attention_items`, `presentation_url`, and
+`generated_at`.  Each field declares its source table, source fields,
+aggregation/derivation, and NULL behavior.  The notification attention list
+uses only existing decision fields, includes latest-period rows meeting the
+frozen recommendation-or-`high_severity_risk_count > 0` rule, is capped at
+five items, and uses the frozen recommendation/confidence/highest-risk/theme
 sort tuple.  It does not calculate or persist a new ranking score.
+
+All five managed tables use the exact stale-record policy
+`fail_before_write`.  A future dry-run must report sanitized stale counts;
+apply mode must fail before its first write when stale managed rows exist.
+The contract does not authorize silent retain, silent delete, or runtime
+stale-row behavior; deletion remains deferred.

@@ -15,26 +15,34 @@ from src.feishu import (
     CANONICAL_NOTIFICATION_CARD_KEY,
     CANONICAL_ROLE_KEYS,
     CATEGORY_FIT_IDENTITY_FIELDS,
+    CATEGORY_FIT_RECORD_IDENTITY_FIELDS,
     DATA_QUALITY_STATUS_IDENTITY_FIELDS,
     FEISHU_BUSINESS_CONTRACT_VERSION,
     FEISHU_DASHBOARD_SETUP_STATUS,
     FEISHU_DATA_QUALITY_CODES,
     FEISHU_DATA_QUALITY_STATUS_SPECS,
     FEISHU_DOWNLOADS_FORMATTER,
+    FEISHU_METRIC_DEFINITION_SPECS,
     FEISHU_NOTIFICATION_CARD_STATUS,
     FEISHU_OBSERVABLE_REVENUE_FORMATTER,
     FEISHU_OPERATIONAL_WRITE_BATCH_SIZE,
+    FEISHU_QUALITY_COUNT_BOUNDS_RULE,
+    FEISHU_QUALITY_COVERAGE_RULE,
+    FEISHU_QUALITY_STATUS_RULES,
     FEISHU_RATIO_FORMATTER,
+    FEISHU_REQUIRED_METRIC_CODES,
     FEISHU_SOURCE_FIELD_REGISTRY,
     FEISHU_SOURCE_MODEL_REGISTRY,
     FEISHU_TYPED_SOURCE_FIELD_REGISTRY,
     METRIC_DEFINITION_IDENTITY_FIELDS,
     MIGRATION_HYPOTHESIS_IDENTITY_FIELDS,
+    MIGRATION_HYPOTHESIS_RECORD_IDENTITY_FIELDS,
     REPRESENTATIVE_GAME_MANAGED_KEY_FIELDS,
     THEME_DECISION_OVERVIEW_IDENTITY_FIELDS,
     THEME_MONTHLY_HISTORY_IDENTITY_FIELDS,
     FeishuBusinessDeliveryContract,
     FeishuBusinessFieldSourceSpec,
+    FeishuNotificationCardFieldSpec,
     FeishuSortSpec,
     build_feishu_business_delivery_contract,
     validate_feishu_business_delivery_contract,
@@ -283,6 +291,12 @@ def test_logical_types_and_verified_formatters_are_exact() -> None:
         "observable_revenue_continuing_contribution": FEISHU_OBSERVABLE_REVENUE_FORMATTER,
         "observable_revenue_theme_entry_contribution": FEISHU_OBSERVABLE_REVENUE_FORMATTER,
         "observable_revenue_theme_exit_contribution": FEISHU_OBSERVABLE_REVENUE_FORMATTER,
+        "downloads_market_new_entry_positive_contribution_share": FEISHU_RATIO_FORMATTER,
+        "downloads_continuing_positive_contribution_share": FEISHU_RATIO_FORMATTER,
+        "downloads_top_10_positive_contribution_share": FEISHU_RATIO_FORMATTER,
+        "observable_revenue_market_new_entry_positive_contribution_share": FEISHU_RATIO_FORMATTER,
+        "observable_revenue_continuing_positive_contribution_share": FEISHU_RATIO_FORMATTER,
+        "observable_revenue_top_10_positive_contribution_share": FEISHU_RATIO_FORMATTER,
     }
     assert (
         next(field for field in history.fields if field.name == "downloads_sum").formatter
@@ -551,12 +565,11 @@ def test_data_quality_codes_and_formulas_are_exact() -> None:
         assert spec.observed_count_source_field == expected_observed[spec.quality_code]
         assert spec.coverage_derivation_code == "quality_coverage_ratio_from_counts"
         assert spec.status_derivation_code == "quality_status_from_counts"
-        assert spec.allowed_status_values == (
-            "complete",
-            "partial",
-            "unavailable",
-            "not_applicable",
-        )
+        assert spec.allowed_status_values == ("complete", "partial", "unavailable")
+        assert spec.count_bounds_rule == FEISHU_QUALITY_COUNT_BOUNDS_RULE
+        assert spec.coverage_rule == FEISHU_QUALITY_COVERAGE_RULE
+        assert spec.status_rules == FEISHU_QUALITY_STATUS_RULES
+        assert spec.affected_source_or_metric
         assert "1000" in spec.limitation
 
 
@@ -579,7 +592,7 @@ def test_risk_is_not_attributed_to_horizon_and_order_contracts_are_exact() -> No
     assert contract.notification_card.attention_list_sort == (
         "recommendation",
         "confidence",
-        "risk_severities",
+        "highest_risk_severity",
         "game_theme",
     )
     assert contract.notification_card.attention_list_max_items == 5
@@ -592,3 +605,207 @@ def test_risk_is_not_attributed_to_horizon_and_order_contracts_are_exact() -> No
             == table.stable_sort_fields
         )
         assert all(isinstance(spec, FeishuSortSpec) for spec in table.stable_sort_specs)
+
+
+def test_executable_identity_sort_and_stale_policies_are_frozen() -> None:
+    contract = build_feishu_business_delivery_contract()
+    subgenre = _table(contract, "theme_subgenre_fit")
+    quality = _table(contract, "metric_definitions_data_quality")
+
+    assert tuple(identity.identity_fields for identity in subgenre.identity_specs) == (
+        CATEGORY_FIT_RECORD_IDENTITY_FIELDS,
+        MIGRATION_HYPOTHESIS_RECORD_IDENTITY_FIELDS,
+    )
+    assert tuple(identity.identity_fields for identity in quality.identity_specs) == (
+        METRIC_DEFINITION_IDENTITY_FIELDS,
+        DATA_QUALITY_STATUS_IDENTITY_FIELDS,
+    )
+    assert all(table.stale_record_policy == "fail_before_write" for table in contract.tables)
+    assert all(
+        spec.order_reference != "lexical_ascending"
+        for table in contract.tables
+        for spec in table.stable_sort_specs
+    )
+    assert all(
+        spec.null_placement in {"first", "last", "not_applicable"}
+        for table in contract.tables
+        for spec in table.stable_sort_specs
+    )
+    assert next(
+        spec for spec in subgenre.stable_sort_specs if spec.field_name == "record_type"
+    ).order_reference == "subgenre_record_type_display_order"
+    assert next(
+        spec for spec in quality.stable_sort_specs if spec.field_name == "record_type"
+    ).order_reference == "quality_record_type_display_order"
+
+
+def test_scalar_risk_fields_replace_serialized_risk_sorting() -> None:
+    contract = build_feishu_business_delivery_contract()
+    overview = _table(contract, "theme_decision_overview")
+    risk_fields = {field.name for field in overview.fields}
+    assert {"highest_risk_severity", "high_severity_risk_count"}.issubset(risk_fields)
+    operations = next(role for role in contract.role_views if role.key == "operations")
+    assert "highest_risk_severity" in operations.required_filters
+    assert "highest_risk_severity" in operations.required_sort
+    assert "risk_severities" not in operations.required_filters
+    assert "risk_severities" not in operations.required_sort
+    assert "risk_severities" not in contract.notification_card.attention_list_sort
+
+
+def test_metric_registry_has_exact_machine_readable_code_set() -> None:
+    contract = build_feishu_business_delivery_contract()
+    specs = contract.metric_definition_specs
+    assert tuple(spec.metric_code for spec in specs) == FEISHU_REQUIRED_METRIC_CODES
+    assert len(specs) == 32
+    for spec in specs:
+        assert spec.definition
+        assert spec.role_visibility
+        assert set(spec.role_visibility).issubset(set(CANONICAL_ROLE_KEYS))
+        assert spec.technical_source_fields
+        assert spec.unit
+        assert spec.null_meaning
+        assert spec.known_limitation
+    assert not any("investment" in spec.metric_code.lower() for spec in specs)
+
+
+def test_derivation_inputs_and_horizons_are_explicit() -> None:
+    contract = build_feishu_business_delivery_contract()
+    overview = _table(contract, "theme_decision_overview")
+    technical_key = next(field for field in overview.fields if field.name == "technical_key")
+    assert technical_key.source_specs[0].source_fields == THEME_DECISION_OVERVIEW_IDENTITY_FIELDS
+    assert technical_key.source_specs[0].parameters == (
+        ("identity_source", "theme_decision_overview"),
+    )
+    for horizon, suffix in ((1, "t_plus_1"), (2, "t_plus_2"), (3, "t_plus_3")):
+        evidence = next(
+            field for field in overview.fields if field.name == f"{suffix}_evidence_state"
+        )
+        assert evidence.source_specs[0].source_fields == ("evidence_state",)
+        assert evidence.source_specs[0].parameters == (("horizon_months", horizon),)
+    highest = next(field for field in overview.fields if field.name == "highest_risk_severity")
+    count = next(field for field in overview.fields if field.name == "high_severity_risk_count")
+    assert highest.source_specs[0].source_fields == ("severity",)
+    assert count.source_specs[0].source_fields == ("severity",)
+
+
+def test_notification_card_field_registry_is_exact_and_typed() -> None:
+    card = build_feishu_business_delivery_contract().notification_card
+    assert all(isinstance(field, FeishuNotificationCardFieldSpec) for field in card.field_specs)
+    assert tuple(field.field_name for field in card.field_specs) == card.required_fields
+    attention = next(field for field in card.field_specs if field.field_name == "attention_items")
+    assert attention.source_fields == (
+        "recommendation",
+        "confidence",
+        "highest_risk_severity",
+        "game_theme",
+    )
+    assert card.attention_list_max_items == 5
+    assert "high_severity_risk_count > 0" in card.attention_list_inclusion_rule
+
+
+def test_validator_rejects_wrong_record_order() -> None:
+    contract = build_feishu_business_delivery_contract()
+    table = _table(contract, "theme_subgenre_fit")
+    sort_specs = list(table.stable_sort_specs)
+    index = next(index for index, spec in enumerate(sort_specs) if spec.field_name == "record_type")
+    sort_specs[index] = replace(
+        sort_specs[index], order_reference="category_fit_state_display_order"
+    )
+    invalid = replace(
+        contract,
+        tables=tuple(
+            replace(candidate, stable_sort_specs=tuple(sort_specs))
+            if candidate.key == table.key
+            else candidate
+            for candidate in contract.tables
+        ),
+    )
+    with pytest.raises(ValueError, match="incompatible|record-type order"):
+        validate_feishu_business_delivery_contract(invalid)
+
+
+def test_validator_rejects_list_valued_risk_scalar_sort() -> None:
+    contract = build_feishu_business_delivery_contract()
+    roles = list(contract.role_views)
+    index = next(index for index, role in enumerate(roles) if role.key == "operations")
+    role = roles[index]
+    roles[index] = replace(
+        role,
+        required_sort=("period_start", "risk_severities", "game_theme"),
+        sort_specs=(
+            role.sort_specs[0],
+            FeishuSortSpec(
+                "risk_severities",
+                order_reference="risk_severity_display_order",
+                null_placement="last",
+            ),
+            role.sort_specs[2],
+        ),
+    )
+    with pytest.raises(ValueError, match="list-valued"):
+        validate_feishu_business_delivery_contract(replace(contract, role_views=tuple(roles)))
+
+
+def test_validator_rejects_missing_quality_status_rule(monkeypatch: pytest.MonkeyPatch) -> None:
+    import src.feishu.business_contract as contract_module
+
+    contract = build_feishu_business_delivery_contract()
+    first = FEISHU_DATA_QUALITY_STATUS_SPECS[0]
+    monkeypatch.setattr(
+        contract_module,
+        "FEISHU_DATA_QUALITY_STATUS_SPECS",
+        (replace(first, status_rules=()), *FEISHU_DATA_QUALITY_STATUS_SPECS[1:]),
+    )
+    with pytest.raises(ValueError, match="status rules"):
+        validate_feishu_business_delivery_contract(contract)
+
+
+def test_validator_rejects_missing_metric_definition(monkeypatch: pytest.MonkeyPatch) -> None:
+    import src.feishu.business_contract as contract_module
+
+    contract = build_feishu_business_delivery_contract()
+    monkeypatch.setattr(
+        contract_module,
+        "FEISHU_METRIC_DEFINITION_SPECS",
+        FEISHU_METRIC_DEFINITION_SPECS[1:],
+    )
+    with pytest.raises(ValueError, match="code set|code count"):
+        validate_feishu_business_delivery_contract(contract)
+
+
+def test_validator_rejects_wrong_horizon_input() -> None:
+    contract = build_feishu_business_delivery_contract()
+    overview = _table(contract, "theme_decision_overview")
+    field = next(field for field in overview.fields if field.name == "t_plus_1_evidence_state")
+    wrong_source = replace(field.source_specs[0], parameters=(("horizon_months", 2),))
+    invalid = _replace_table_field(
+        contract,
+        "theme_decision_overview",
+        field.name,
+        source_specs=(wrong_source,),
+    )
+    with pytest.raises(ValueError, match="parameters"):
+        validate_feishu_business_delivery_contract(invalid)
+
+
+def test_validator_rejects_missing_card_aggregation_source() -> None:
+    contract = build_feishu_business_delivery_contract()
+    card = contract.notification_card
+    field = next(field for field in card.field_specs if field.field_name == "attention_items")
+    invalid_card = replace(
+        card,
+        field_specs=(
+            replace(field, source_fields=()),
+            *(candidate for candidate in card.field_specs if candidate is not field),
+        ),
+    )
+    with pytest.raises(ValueError, match="source mapping|source fields|source-field registry"):
+        validate_feishu_business_delivery_contract(
+            replace(contract, notification_card=invalid_card)
+        )
+
+
+def test_validator_rejects_non_fail_before_write_stale_policy() -> None:
+    invalid = _invalid_contract_with_table(0, stale_record_policy="retain")
+    with pytest.raises(ValueError, match="stale-record policy"):
+        validate_feishu_business_delivery_contract(invalid)
