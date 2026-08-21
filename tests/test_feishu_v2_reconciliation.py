@@ -28,12 +28,15 @@ from src.feishu.business_reconciliation import (
     normalize_feishu_v2_existing_record,
     require_feishu_v2_reconciliation_safe_to_apply,
     validate_feishu_v2_business_reconciliation_plan,
+    validate_feishu_v2_planned_create,
+    validate_feishu_v2_planned_update,
     validate_feishu_v2_table_reconciliation_plan,
 )
 from src.feishu.business_schema import build_feishu_v2_schema_plan
 from src.feishu.errors import (
     FeishuManagedRecordIntegrityError,
     FeishuSourceValidationError,
+    FeishuSyncIntegrityError,
 )
 from src.feishu.models import FeishuSyncRecord
 from tests.test_feishu_v2_projection import _sources, _table
@@ -834,3 +837,274 @@ def test_safety_error_reports_only_stable_aggregate_blocker_counts() -> None:
     assert "stale_managed_record_count=0" in rendered
     assert "blocked_table_count=1" in rendered
     assert "safety-error-record-sentinel" not in rendered
+
+
+def _two_field_update_plan() -> tuple[
+    FeishuV2BusinessProjection,
+    FeishuV2TableProjection,
+    object,
+]:
+    projection = _projection()
+    table = _table(projection, "theme_decision_overview")
+    desired = table.records[0]
+    field_names = tuple(desired.fields)[:2]
+    existing_fields = dict(desired.fields)
+    for index, field_name in enumerate(field_names):
+        existing_fields[field_name] = f"old-value-{index}"
+    plan = build_feishu_v2_table_reconciliation_plan(
+        table,
+        _matching_snapshot(
+            table,
+            records=(_existing_record(desired, fields=existing_fields),),
+        ),
+    )
+    assert plan.update_count == 1
+    assert len(plan.planned_updates[0].changed_fields) == 2
+    return projection, table, plan
+
+
+def _multi_update_plan() -> tuple[FeishuV2TableProjection, object]:
+    projection = _projection()
+    table = _table(projection, "metric_definitions_data_quality")
+    current_records = []
+    for index, desired in enumerate(table.records):
+        field_name = next(
+            name for name, value in desired.fields.items() if isinstance(value, str)
+        )
+        existing_fields = dict(desired.fields)
+        existing_fields[field_name] = f"old-multi-value-{index}"
+        current_records.append(
+            _existing_record(
+                desired,
+                record_id=f"multi-update-{index}",
+                fields=existing_fields,
+            )
+        )
+    plan = build_feishu_v2_table_reconciliation_plan(
+        table,
+        _matching_snapshot(table, records=tuple(current_records)),
+    )
+    assert plan.update_count == len(table.records)
+    return table, plan
+
+
+def test_planned_update_uses_exact_immutable_values() -> None:
+    projection = _projection()
+    candidates: dict[str, tuple[FeishuV2ProjectedRecord, str, object]] = {}
+    for table in projection.tables:
+        for record in table.records:
+            for field_name, value in record.fields.items():
+                if value is None and "none" not in candidates:
+                    candidates["none"] = (record, field_name, value)
+                elif value is False and "false" not in candidates:
+                    candidates["false"] = (record, field_name, value)
+                elif (
+                    isinstance(value, (int, float))
+                    and not isinstance(value, bool)
+                    and value == 0
+                    and "zero" not in candidates
+                ):
+                    candidates["zero"] = (record, field_name, value)
+                elif isinstance(value, str) and "string" not in candidates:
+                    candidates["string"] = (record, field_name, value)
+                elif (
+                    isinstance(value, int)
+                    and not isinstance(value, bool)
+                    and "integer" not in candidates
+                ):
+                    candidates["integer"] = (record, field_name, value)
+                elif isinstance(value, float) and "float" not in candidates:
+                    candidates["float"] = (record, field_name, value)
+    assert set(candidates) == {"none", "false", "zero", "string", "integer", "float"}
+    for record, field_name, value in candidates.values():
+        action = FeishuV2PlannedUpdate(
+            "exact-value-record",
+            record,
+            {field_name: value},
+        )
+        assert validate_feishu_v2_planned_update(action) is action
+
+    float_record, float_field, float_value = candidates["float"]
+    assert isinstance(float_value, float)
+    with pytest.raises(FeishuSourceValidationError):
+        FeishuV2PlannedUpdate(
+            "near-equal-record",
+            float_record,
+            {float_field: float_value + 0.5e-9},
+        )
+
+    one_record = next(
+        record
+        for table in projection.tables
+        for record in table.records
+        if record.fields.get("coverage") == 1.0
+    )
+    with pytest.raises(FeishuSourceValidationError):
+        FeishuV2PlannedUpdate(
+            "int-float-record",
+            one_record,
+            {"coverage": 1},
+        )
+
+
+def test_mutated_child_actions_are_revalidated_by_table_and_business_gate() -> None:
+    projection, table, table_plan = _two_field_update_plan()
+    table_index = next(
+        index for index, item in enumerate(projection.tables) if item.table_key == table.table_key
+    )
+    snapshots = list(_all_matching_snapshots(projection))
+    snapshots[table_index] = _matching_snapshot(
+        table,
+        records=(_existing_record(
+            table.records[0],
+            fields={
+                **table.records[0].fields,
+                tuple(table.records[0].fields)[0]: "old-value-0",
+                tuple(table.records[0].fields)[1]: "old-value-1",
+            },
+        ),),
+    )
+    business_plan = build_feishu_v2_business_reconciliation_plan(
+        projection,
+        tuple(snapshots),
+    )
+    base_update = table_plan.planned_updates[0]
+    field_names = tuple(base_update.changed_fields)
+    mutations = (
+        ("blank-id", {"record_id": " "}),
+        ("empty-fields", {"changed_fields": MappingProxyType({})}),
+        ("invented-field", {"changed_fields": MappingProxyType({"invented": "value"})}),
+        (
+            "technical-key",
+            {
+                "changed_fields": MappingProxyType(
+                    {"technical_key": base_update.desired_record.managed_key}
+                )
+            },
+        ),
+        (
+            "wrong-order",
+            {
+                "changed_fields": MappingProxyType(
+                    {
+                        field_names[1]: base_update.desired_record.fields[field_names[1]],
+                        field_names[0]: base_update.desired_record.fields[field_names[0]],
+                    }
+                )
+            },
+        ),
+        (
+            "wrong-value",
+            {
+                "changed_fields": MappingProxyType(
+                    {
+                        field_names[0]: "wrong-value",
+                        field_names[1]: base_update.desired_record.fields[field_names[1]],
+                    }
+                )
+            },
+        ),
+        (
+            "forged-desired",
+            {
+                "desired_record": replace(
+                    base_update.desired_record,
+                    managed_key=f"ctta:v2:{table.table_key}:{'3' * 64}",
+                )
+            },
+        ),
+    )
+    for _label, changes in mutations:
+        mutated_update = copy(base_update)
+        for field_name, value in changes.items():
+            object.__setattr__(mutated_update, field_name, value)
+        with pytest.raises(FeishuSyncIntegrityError):
+            validate_feishu_v2_planned_update(mutated_update)
+        mutated_table_plan = copy(table_plan)
+        object.__setattr__(mutated_table_plan, "planned_updates", (mutated_update,))
+        with pytest.raises(FeishuSyncIntegrityError):
+            validate_feishu_v2_table_reconciliation_plan(mutated_table_plan)
+        mutated_business_plan = copy(business_plan)
+        table_plans = list(business_plan.table_plans)
+        table_plans[table_index] = mutated_table_plan
+        object.__setattr__(mutated_business_plan, "table_plans", tuple(table_plans))
+        with pytest.raises(FeishuSyncIntegrityError):
+            require_feishu_v2_reconciliation_safe_to_apply(mutated_business_plan)
+
+
+def test_planned_create_and_update_action_order_must_be_canonical() -> None:
+    projection = _projection()
+    create_table = _table(projection, "metric_definitions_data_quality")
+    create_plan = build_feishu_v2_table_reconciliation_plan(
+        create_table,
+        _snapshot(create_table.table_key),
+    )
+    assert create_plan.create_count >= 3
+    for create_action in create_plan.planned_creates:
+        assert validate_feishu_v2_planned_create(create_action) is create_action
+    validate_feishu_v2_table_reconciliation_plan(create_plan)
+    reversed_creates = copy(create_plan)
+    object.__setattr__(
+        reversed_creates,
+        "planned_creates",
+        tuple(reversed(create_plan.planned_creates)),
+    )
+    with pytest.raises(FeishuSourceValidationError):
+        validate_feishu_v2_table_reconciliation_plan(reversed_creates)
+    permuted_creates = copy(create_plan)
+    creates = create_plan.planned_creates
+    object.__setattr__(
+        permuted_creates,
+        "planned_creates",
+        (creates[0], creates[2], creates[1], *creates[3:]),
+    )
+    with pytest.raises(FeishuSourceValidationError):
+        validate_feishu_v2_table_reconciliation_plan(permuted_creates)
+
+    update_table, update_plan = _multi_update_plan()
+    assert update_plan.update_count >= 3
+    validate_feishu_v2_table_reconciliation_plan(update_plan)
+    reversed_updates = copy(update_plan)
+    object.__setattr__(
+        reversed_updates,
+        "planned_updates",
+        tuple(reversed(update_plan.planned_updates)),
+    )
+    with pytest.raises(FeishuSourceValidationError):
+        validate_feishu_v2_table_reconciliation_plan(reversed_updates)
+    prefixed_updates = copy(update_plan)
+    updates = update_plan.planned_updates
+    object.__setattr__(
+        prefixed_updates,
+        "planned_updates",
+        (updates[0], updates[2], updates[1], *updates[3:]),
+    )
+    with pytest.raises(FeishuSourceValidationError):
+        validate_feishu_v2_table_reconciliation_plan(prefixed_updates)
+    assert update_table.table_key == "metric_definitions_data_quality"
+
+
+def test_existing_numeric_tolerance_and_normal_reconciliation_output_remain_unchanged() -> None:
+    projection = _projection()
+    metric_table = _table(projection, "metric_definitions_data_quality")
+    desired = next(
+        record for record in metric_table.records if record.fields.get("coverage") == 1.0
+    )
+    observed_fields = dict(desired.fields)
+    observed_fields["coverage"] = "1.0000000005"
+    tolerance_plan = build_feishu_v2_table_reconciliation_plan(
+        replace(metric_table, records=(desired,)),
+        _matching_snapshot(
+            metric_table,
+            records=(_existing_record(desired, fields=observed_fields),),
+        ),
+    )
+    assert tolerance_plan.unchanged_count == 1
+    assert tolerance_plan.update_count == 0
+
+    safe_plan = build_feishu_v2_business_reconciliation_plan(
+        projection,
+        _all_matching_snapshots(projection),
+    )
+    assert validate_feishu_v2_business_reconciliation_plan(safe_plan) == safe_plan
+    require_feishu_v2_reconciliation_safe_to_apply(safe_plan)

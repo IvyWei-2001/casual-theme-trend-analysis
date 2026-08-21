@@ -27,6 +27,7 @@ from .business_projection import (
     FeishuV2BusinessProjection,
     FeishuV2ProjectedRecord,
     FeishuV2TableProjection,
+    canonical_feishu_v2_identity_document,
     is_valid_feishu_v2_managed_key,
     validate_feishu_v2_business_projection,
     validate_feishu_v2_table_projection,
@@ -316,9 +317,7 @@ class FeishuV2PlannedCreate:
     desired_record: FeishuV2ProjectedRecord
 
     def __post_init__(self) -> None:
-        if not isinstance(self.desired_record, FeishuV2ProjectedRecord):
-            raise FeishuSourceValidationError("planned create has an unsupported desired record")
-        _validate_projected_record_for_action(self.desired_record)
+        validate_feishu_v2_planned_create(self)
 
     def __repr__(self) -> str:
         return (
@@ -338,34 +337,8 @@ class FeishuV2PlannedUpdate:
     def __post_init__(self) -> None:
         if not isinstance(self.record_id, str) or not self.record_id.strip():
             raise FeishuManagedRecordIntegrityError("planned update identifier is invalid")
-        if not isinstance(self.desired_record, FeishuV2ProjectedRecord):
-            raise FeishuSourceValidationError("planned update has an unsupported desired record")
-        desired_field_names = _validate_projected_record_for_action(self.desired_record)
-        if not isinstance(self.changed_fields, Mapping) or not self.changed_fields:
-            raise FeishuSourceValidationError("planned update has no changed fields")
-        if "technical_key" in self.changed_fields:
-            raise FeishuSourceValidationError("planned update cannot change the technical key")
-        changed_field_names = tuple(self.changed_fields)
-        if any(field_name not in desired_field_names for field_name in changed_field_names):
-            raise FeishuSourceValidationError("planned update contains an unknown field")
-        expected_changed_order = tuple(
-            field_name
-            for field_name in desired_field_names
-            if field_name in self.changed_fields
-        )
-        if changed_field_names != expected_changed_order:
-            raise FeishuSourceValidationError("planned update field order is not canonical")
-        if any(
-            not _canonical_values_equal(
-                self.changed_fields[field_name],
-                self.desired_record.fields[field_name],
-            )
-            for field_name in changed_field_names
-        ):
-            raise FeishuSourceValidationError(
-                "planned update value differs from its desired record"
-            )
         object.__setattr__(self, "record_id", self.record_id.strip())
+        validate_feishu_v2_planned_update(self)
         object.__setattr__(
             self,
             "changed_fields",
@@ -700,7 +673,7 @@ def _canonical_field_specs(
 
 def _validate_projected_record_for_action(
     record: FeishuV2ProjectedRecord,
-) -> tuple[str, ...]:
+) -> tuple[tuple[str, ...], str]:
     """Apply the exact shared Phase C1 table validator to one action record."""
 
     if not isinstance(record, FeishuV2ProjectedRecord):
@@ -719,7 +692,130 @@ def _validate_projected_record_for_action(
         contract=metadata.contract,
         schema_plan=metadata.schema_plan,
     )
-    return tuple(field.name for field in schema_table.non_primary_fields)
+    return (
+        tuple(field.name for field in schema_table.non_primary_fields),
+        _projected_record_order_document(record, metadata),
+    )
+
+
+def _projected_record_order_document(
+    record: FeishuV2ProjectedRecord,
+    metadata: _FeishuV2ReconciliationMetadata | None = None,
+) -> str:
+    """Return the existing C1 canonical identity document for one record."""
+
+    resolved_metadata = (
+        _cached_reconciliation_metadata() if metadata is None else metadata
+    )
+    table, _schema_table = _metadata_table(resolved_metadata, record.table_key)
+    identity_specs = tuple(
+        identity
+        for identity in table.identity_specs
+        if identity.record_type == record.record_type
+    )
+    if len(identity_specs) != 1:
+        raise FeishuSourceValidationError(
+            "reconciliation action has no unique identity specification"
+        )
+    return canonical_feishu_v2_identity_document(
+        record.table_key,
+        record.record_type,
+        identity_specs[0].identity_fields,
+        record.source_identity,
+    )
+
+
+def _exact_immutable_values_equal(left: object, right: object) -> bool:
+    """Compare planned values without numeric tolerance or representation coercion."""
+
+    if left is None or right is None:
+        return left is None and right is None
+    if isinstance(left, list) or isinstance(right, list):
+        if not isinstance(left, list) or not isinstance(right, list):
+            return False
+        return len(left) == len(right) and all(
+            _exact_immutable_values_equal(left_item, right_item)
+            for left_item, right_item in zip(left, right, strict=True)
+        )
+    if isinstance(left, tuple) or isinstance(right, tuple):
+        if not isinstance(left, tuple) or not isinstance(right, tuple):
+            return False
+        return len(left) == len(right) and all(
+            _exact_immutable_values_equal(left_item, right_item)
+            for left_item, right_item in zip(left, right, strict=True)
+        )
+    if isinstance(left, Mapping) or isinstance(right, Mapping):
+        if not isinstance(left, Mapping) or not isinstance(right, Mapping):
+            return False
+        left_keys = tuple(left)
+        right_keys = tuple(right)
+        return left_keys == right_keys and all(
+            _exact_immutable_values_equal(left[key], right[key])
+            for key in left_keys
+        )
+    return type(left) is type(right) and left == right
+
+
+def validate_feishu_v2_planned_create(
+    action: FeishuV2PlannedCreate,
+) -> FeishuV2PlannedCreate:
+    """Revalidate one planned create at the public action boundary."""
+
+    if not isinstance(action, FeishuV2PlannedCreate):
+        raise FeishuSourceValidationError(
+            "planned create has an unsupported model"
+        )
+    if not isinstance(action.desired_record, FeishuV2ProjectedRecord):
+        raise FeishuSourceValidationError(
+            "planned create has an unsupported desired record"
+        )
+    _validate_projected_record_for_action(action.desired_record)
+    return action
+
+
+def validate_feishu_v2_planned_update(
+    action: FeishuV2PlannedUpdate,
+) -> FeishuV2PlannedUpdate:
+    """Revalidate one planned update at the public action boundary."""
+
+    if not isinstance(action, FeishuV2PlannedUpdate):
+        raise FeishuSourceValidationError(
+            "planned update has an unsupported model"
+        )
+    if not isinstance(action.record_id, str) or not action.record_id.strip():
+        raise FeishuManagedRecordIntegrityError("planned update identifier is invalid")
+    if not isinstance(action.desired_record, FeishuV2ProjectedRecord):
+        raise FeishuSourceValidationError(
+            "planned update has an unsupported desired record"
+        )
+    desired_field_names, _order_document = _validate_projected_record_for_action(
+        action.desired_record
+    )
+    if not isinstance(action.changed_fields, Mapping) or not action.changed_fields:
+        raise FeishuSourceValidationError("planned update has no changed fields")
+    if "technical_key" in action.changed_fields:
+        raise FeishuSourceValidationError("planned update cannot change the technical key")
+    changed_field_names = tuple(action.changed_fields)
+    if any(field_name not in desired_field_names for field_name in changed_field_names):
+        raise FeishuSourceValidationError("planned update contains an unknown field")
+    expected_changed_order = tuple(
+        field_name
+        for field_name in desired_field_names
+        if field_name in action.changed_fields
+    )
+    if changed_field_names != expected_changed_order:
+        raise FeishuSourceValidationError("planned update field order is not canonical")
+    if any(
+        not _exact_immutable_values_equal(
+            action.changed_fields[field_name],
+            action.desired_record.fields[field_name],
+        )
+        for field_name in changed_field_names
+    ):
+        raise FeishuSourceValidationError(
+            "planned update value differs from its desired record"
+        )
+    return action
 
 
 def validate_feishu_v2_table_reconciliation_plan(
@@ -786,18 +882,17 @@ def validate_feishu_v2_table_reconciliation_plan(
 
     action_managed_keys: set[str] = set()
     update_record_ids: set[str] = set()
+    create_order_documents: list[str] = []
+    update_order_documents: list[str] = []
     for create_action in plan.planned_creates:
-        desired_field_names = _validate_projected_record_for_action(
-            create_action.desired_record
-        )
+        validate_feishu_v2_planned_create(create_action)
         if create_action.desired_record.table_key != plan.table_key:
             raise FeishuSourceValidationError(
                 "table reconciliation create belongs to another table"
             )
-        if tuple(create_action.desired_record.fields) != desired_field_names:
-            raise FeishuSourceValidationError(
-                "table reconciliation create fields are not canonical"
-            )
+        create_order_documents.append(
+            _projected_record_order_document(create_action.desired_record)
+        )
         managed_key = create_action.desired_record.managed_key
         if managed_key in action_managed_keys:
             raise FeishuSourceValidationError(
@@ -805,17 +900,14 @@ def validate_feishu_v2_table_reconciliation_plan(
             )
         action_managed_keys.add(managed_key)
     for update_action in plan.planned_updates:
-        desired_field_names = _validate_projected_record_for_action(
-            update_action.desired_record
-        )
+        validate_feishu_v2_planned_update(update_action)
         if update_action.desired_record.table_key != plan.table_key:
             raise FeishuSourceValidationError(
                 "table reconciliation update belongs to another table"
             )
-        if tuple(update_action.desired_record.fields) != desired_field_names:
-            raise FeishuSourceValidationError(
-                "table reconciliation update fields are not canonical"
-            )
+        update_order_documents.append(
+            _projected_record_order_document(update_action.desired_record)
+        )
         managed_key = update_action.desired_record.managed_key
         if managed_key in action_managed_keys:
             raise FeishuSourceValidationError(
@@ -827,6 +919,14 @@ def validate_feishu_v2_table_reconciliation_plan(
                 "table reconciliation updates contain a duplicate target"
             )
         update_record_ids.add(update_action.record_id)
+    if create_order_documents != sorted(create_order_documents):
+        raise FeishuSourceValidationError(
+            "table reconciliation create order is not canonical"
+        )
+    if update_order_documents != sorted(update_order_documents):
+        raise FeishuSourceValidationError(
+            "table reconciliation update order is not canonical"
+        )
 
     if plan.create_count != len(plan.planned_creates):
         raise FeishuSourceValidationError("table reconciliation create count is inconsistent")
@@ -1374,6 +1474,8 @@ __all__ = [
     "build_feishu_v2_table_reconciliation_plan",
     "normalize_feishu_v2_existing_record",
     "require_feishu_v2_reconciliation_safe_to_apply",
+    "validate_feishu_v2_planned_create",
+    "validate_feishu_v2_planned_update",
     "validate_feishu_v2_business_reconciliation_plan",
     "validate_feishu_v2_table_reconciliation_plan",
 ]

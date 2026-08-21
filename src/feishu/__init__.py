@@ -123,6 +123,8 @@ from .business_reconciliation import (
     normalize_feishu_v2_existing_record,
     require_feishu_v2_reconciliation_safe_to_apply,
     validate_feishu_v2_business_reconciliation_plan,
+    validate_feishu_v2_planned_create,
+    validate_feishu_v2_planned_update,
     validate_feishu_v2_table_reconciliation_plan,
 )
 from .business_schema import (
@@ -386,6 +388,8 @@ __all__ = [
     "normalize_feishu_v2_existing_record",
     "require_feishu_v2_reconciliation_safe_to_apply",
     "validate_feishu_v2_business_reconciliation_plan",
+    "validate_feishu_v2_planned_create",
+    "validate_feishu_v2_planned_update",
     "validate_feishu_v2_table_reconciliation_plan",
     "DEFAULT_FEISHU_RECORD_WRITE_BATCH_SIZE",
     "MANAGED_KEY_PATTERN",
