@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from copy import copy
 from dataclasses import replace
 from types import MappingProxyType
 
@@ -17,16 +18,22 @@ from src.feishu.business_projection import (
 from src.feishu.business_reconciliation import (
     FeishuV2ExistingRecordClassification,
     FeishuV2ExistingTableSnapshot,
+    FeishuV2NormalizedExistingRecord,
+    FeishuV2PlannedCreate,
+    FeishuV2PlannedUpdate,
     FeishuV2PrimaryTextSnapshot,
     FeishuV2ReconciliationSafetyError,
     build_feishu_v2_business_reconciliation_plan,
     build_feishu_v2_table_reconciliation_plan,
     normalize_feishu_v2_existing_record,
     require_feishu_v2_reconciliation_safe_to_apply,
+    validate_feishu_v2_business_reconciliation_plan,
+    validate_feishu_v2_table_reconciliation_plan,
 )
 from src.feishu.business_schema import build_feishu_v2_schema_plan
 from src.feishu.errors import (
     FeishuManagedRecordIntegrityError,
+    FeishuSourceValidationError,
 )
 from src.feishu.models import FeishuSyncRecord
 from tests.test_feishu_v2_projection import _sources, _table
@@ -624,3 +631,206 @@ def test_safe_repr_and_safety_errors_do_not_reveal_sensitive_values() -> None:
     assert stale_plan.stale_managed_record_count == 1
     assert "sentinel-stale-id" not in repr(stale_plan)
     assert "sentinel-stale-id" not in str(stale_plan)
+
+
+def test_table_planning_reuses_the_exact_c1_projection_boundary() -> None:
+    projection = _projection()
+    table = _table(projection, "theme_decision_overview")
+    desired = table.records[0]
+    invalid_records = (
+        replace(
+            desired,
+            managed_key=f"ctta:v2:{table.table_key}:{'0' * 64}",
+        ),
+        replace(desired, record_type="forged_record_type"),
+        _record_with_field(desired, "game_theme", "forged-theme"),
+        _record_with_field(desired, "scope_name", 7),
+        _record_with_field(desired, "scope_name", None),
+    )
+    for invalid in invalid_records:
+        invalid_table = replace(table, records=(invalid,))
+        with pytest.raises(FeishuSourceValidationError):
+            build_feishu_v2_table_reconciliation_plan(
+                invalid_table,
+                _snapshot(table.table_key),
+            )
+
+    multi_record_table = _table(projection, "metric_definitions_data_quality")
+    with pytest.raises(FeishuSourceValidationError):
+        build_feishu_v2_table_reconciliation_plan(
+            replace(multi_record_table, records=tuple(reversed(multi_record_table.records))),
+            _snapshot(multi_record_table.table_key),
+        )
+
+
+def test_existing_snapshot_defensively_copies_nested_mutable_inputs() -> None:
+    projection = _projection()
+    table = _table(projection, "theme_decision_overview")
+    desired = table.records[0]
+    primary_items = [{"text": desired.managed_key}]
+    field_values = dict(desired.fields)
+    original_records = [
+        FeishuSyncRecord("mutable-record-id", primary_items, field_values),  # type: ignore[arg-type]
+    ]
+    snapshot = _snapshot(table.table_key, original_records)  # type: ignore[arg-type]
+
+    primary_items[0]["text"] = "mutated-primary"
+    primary_items.append({"text": "mutated-extra"})
+    field_values["scope_name"] = "mutated-field"
+    original_records.clear()
+
+    assert len(snapshot.records) == 1
+    assert isinstance(snapshot.records[0].primary_value, list)
+    assert snapshot.records[0].primary_value[0]["text"] == desired.managed_key  # type: ignore[index]
+    assert snapshot.records[0].fields["scope_name"] == desired.fields["scope_name"]
+    with pytest.raises(TypeError):
+        snapshot.records[0].primary_value[0]["text"] = "mutated-snapshot"  # type: ignore[index]
+    with pytest.raises(TypeError):
+        snapshot.records[0].primary_value.append({"text": "mutated-snapshot"})  # type: ignore[union-attr]
+    with pytest.raises(TypeError):
+        snapshot.records[0].fields["scope_name"] = "mutated-snapshot"  # type: ignore[index]
+    assert normalize_feishu_v2_existing_record(
+        snapshot.records[0],
+        snapshot,
+    ).managed_current_table
+
+    with pytest.raises(FeishuManagedRecordIntegrityError):
+        _snapshot(
+            table.table_key,
+            (FeishuSyncRecord("malformed-fields", desired.managed_key, object()),),  # type: ignore[arg-type]
+        )
+
+
+def test_normalized_record_classification_invariants_are_enforced() -> None:
+    projection = _projection()
+    desired = _table(projection, "theme_decision_overview").records[0]
+    managed = FeishuV2ExistingRecordClassification.MANAGED_CURRENT_TABLE
+    blank = FeishuV2ExistingRecordClassification.UNMANAGED_BLANK
+    nonblank = FeishuV2ExistingRecordClassification.UNMANAGED_NONBLANK
+    invalid_cases = (
+        (desired.managed_key, managed, {}),
+        ("manual-value", blank, {}),
+        (None, blank, {"scope_name": "unexpected"}),
+        ("ctta:v2:legacy", nonblank, {}),
+        ("manual-value", nonblank, {"scope_name": "unexpected"}),
+    )
+    for primary_value, classification, fields in invalid_cases:
+        with pytest.raises(FeishuManagedRecordIntegrityError):
+            FeishuV2NormalizedExistingRecord(
+                record_id="normalized-record",
+                normalized_primary_value=primary_value,
+                classification=classification,
+                normalized_managed_fields=fields,
+            )
+
+
+def test_planned_actions_reject_forged_or_inconsistent_desired_values() -> None:
+    projection = _projection()
+    table = _table(projection, "theme_decision_overview")
+    desired = table.records[0]
+    forged = replace(
+        desired,
+        managed_key=f"ctta:v2:{table.table_key}:{'1' * 64}",
+    )
+    with pytest.raises(FeishuSourceValidationError):
+        FeishuV2PlannedCreate(forged)
+
+    field_names = tuple(desired.fields)[:2]
+    with pytest.raises(FeishuSourceValidationError):
+        FeishuV2PlannedUpdate(
+            "update-record",
+            desired,
+            {"invented-field": "value"},
+        )
+    with pytest.raises(FeishuSourceValidationError):
+        FeishuV2PlannedUpdate(
+            "update-record",
+            desired,
+            {"technical_key": desired.managed_key},
+        )
+    with pytest.raises(FeishuSourceValidationError):
+        FeishuV2PlannedUpdate(
+            "update-record",
+            desired,
+            {field_names[0]: "wrong-value"},
+        )
+    with pytest.raises(FeishuSourceValidationError):
+        FeishuV2PlannedUpdate(
+            "update-record",
+            desired,
+            {
+                field_names[1]: desired.fields[field_names[1]],
+                field_names[0]: desired.fields[field_names[0]],
+            },
+        )
+
+
+def test_table_and_business_plan_validators_reject_forged_accounting() -> None:
+    projection = _projection()
+    table = _table(projection, "theme_decision_overview")
+    table_plan = build_feishu_v2_table_reconciliation_plan(
+        table,
+        _matching_snapshot(table),
+    )
+    invalid_table_changes = (
+        {"create_count": table_plan.create_count + 1},
+        {"changed_field_count": table_plan.changed_field_count + 1},
+        {"stale_managed_record_count": 1},
+        {"blocker_codes": ("stale_managed_records",)},
+        {"current_record_count": table_plan.current_record_count + 1},
+        {"is_safe_to_apply": False},
+    )
+    for changes in invalid_table_changes:
+        forged_table_plan = copy(table_plan)
+        for field_name, value in changes.items():
+            object.__setattr__(forged_table_plan, field_name, value)
+        with pytest.raises(FeishuSourceValidationError):
+            validate_feishu_v2_table_reconciliation_plan(forged_table_plan)
+
+    business_plan = build_feishu_v2_business_reconciliation_plan(
+        projection,
+        _all_matching_snapshots(projection),
+    )
+    invalid_business_changes = (
+        {"desired_record_count": business_plan.desired_record_count + 1},
+        {"blocked_table_count": business_plan.blocked_table_count + 1},
+        {"is_safe_to_apply": False},
+    )
+    for changes in invalid_business_changes:
+        forged_business_plan = copy(business_plan)
+        for field_name, value in changes.items():
+            object.__setattr__(forged_business_plan, field_name, value)
+        with pytest.raises(FeishuSourceValidationError):
+            validate_feishu_v2_business_reconciliation_plan(forged_business_plan)
+        with pytest.raises(FeishuSourceValidationError):
+            require_feishu_v2_reconciliation_safe_to_apply(forged_business_plan)
+
+
+def test_safety_error_reports_only_stable_aggregate_blocker_counts() -> None:
+    projection = _projection()
+    first_table = projection.tables[0]
+    first_snapshot = _matching_snapshot(first_table)
+    duplicate_record = _existing_record(
+        first_table.records[0],
+        record_id="safety-error-record-sentinel",
+    )
+    snapshots = list(_all_matching_snapshots(projection))
+    snapshots[0] = _snapshot(
+        first_table.table_key,
+        (*first_snapshot.records, duplicate_record),
+    )
+    blocked_plan = build_feishu_v2_business_reconciliation_plan(projection, tuple(snapshots))
+
+    with pytest.raises(FeishuV2ReconciliationSafetyError) as caught:
+        require_feishu_v2_reconciliation_safe_to_apply(blocked_plan)
+    error = caught.value
+    assert error.blocker_codes == ("duplicate_managed_keys",)
+    assert error.duplicate_managed_key_group_count == 1
+    assert error.stale_managed_record_count == 0
+    assert error.blocked_table_count == 1
+    rendered = f"{error!s} {error!r}"
+    assert "duplicate_managed_keys" in rendered
+    assert "duplicate_managed_key_group_count=1" in rendered
+    assert "stale_managed_record_count=0" in rendered
+    assert "blocked_table_count=1" in rendered
+    assert "safety-error-record-sentinel" not in rendered

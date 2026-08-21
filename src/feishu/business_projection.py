@@ -1554,6 +1554,35 @@ def _build_projection_context() -> _FeishuV2ProjectionContext:
     return _FeishuV2ProjectionContext.from_parts(contract, schema_plan)
 
 
+def _projection_context_for_optional_metadata(
+    contract: FeishuBusinessDeliveryContract | None,
+    schema_plan: FeishuV2SchemaPlan | None,
+) -> _FeishuV2ProjectionContext:
+    """Build or validate the exact metadata context for a public validator."""
+
+    if contract is None and schema_plan is None:
+        return _build_projection_context()
+    if contract is None:
+        if not isinstance(schema_plan, FeishuV2SchemaPlan):
+            raise FeishuSourceValidationError(
+                "projection schema plan has an unsupported model"
+            )
+        contract = build_feishu_business_delivery_contract()
+    elif not isinstance(contract, FeishuBusinessDeliveryContract):
+        raise FeishuSourceValidationError(
+            "projection contract has an unsupported model"
+        )
+    if schema_plan is None:
+        schema_plan = build_feishu_v2_schema_plan(contract=contract)
+    elif not isinstance(schema_plan, FeishuV2SchemaPlan):
+        raise FeishuSourceValidationError(
+            "projection schema plan has an unsupported model"
+        )
+    validate_feishu_business_delivery_contract(contract)
+    _validate_registry_and_schema(contract, schema_plan, contract_validated=True)
+    return _FeishuV2ProjectionContext.from_parts(contract, schema_plan)
+
+
 def _validate_normalized_logical_value(value: object, logical_type: str) -> None:
     if value is None:
         return
@@ -1638,60 +1667,89 @@ def _validate_projected_record(
                 )
 
 
-def _validate_feishu_v2_business_projection(
-    projection: FeishuV2BusinessProjection,
+def _validate_feishu_v2_table_projection(
+    projection: FeishuV2TableProjection,
     context: _FeishuV2ProjectionContext,
-) -> FeishuV2BusinessProjection:
-    """Validate a projection against one already-built metadata context."""
+) -> FeishuV2TableProjection:
+    """Validate one table with the complete Phase B/C1 record contract."""
 
-    table_specs = context.table_specs
-    schema_tables = context.schema_tables
-    expected_table_keys = tuple(key for key, _name in CANONICAL_BUSINESS_TABLES)
-    actual_table_keys = tuple(table.table_key for table in projection.tables)
-    if actual_table_keys != expected_table_keys:
-        raise FeishuSourceValidationError("business projection table order is not canonical")
-    for table_projection in projection.tables:
-        table = table_specs.get(table_projection.table_key)
-        schema_table = schema_tables.get(table_projection.table_key)
-        if table is None or schema_table is None:
-            raise FeishuSourceValidationError("business projection contains an unknown table")
-        if table_projection.table_name != table.name:
-            raise FeishuSourceValidationError("business projection table name is not canonical")
-        if table_projection.logical_field_count != len(table.fields):
-            raise FeishuSourceValidationError("business projection logical field count is invalid")
-        if table_projection.non_primary_field_count != schema_table.non_primary_field_count:
-            raise FeishuSourceValidationError("business projection non-primary count is invalid")
-        source_identities: set[tuple[object, ...]] = set()
-        managed_keys: set[str] = set()
-        canonical_identity_documents: set[str] = set()
-        identity_documents: list[str] = []
-        for record in table_projection.records:
-            _validate_projected_record(record, table, schema_table, context)
+    table = context.table_spec(projection.table_key)
+    schema_table = context.schema_table(projection.table_key)
+    if projection.table_name != table.name:
+        raise FeishuSourceValidationError("table projection name is not canonical")
+    if projection.logical_field_count != len(table.fields):
+        raise FeishuSourceValidationError("table projection logical field count is invalid")
+    if projection.non_primary_field_count != schema_table.non_primary_field_count:
+        raise FeishuSourceValidationError("table projection non-primary count is invalid")
+    source_identities: set[tuple[object, ...]] = set()
+    managed_keys: set[str] = set()
+    canonical_identity_documents: set[str] = set()
+    identity_documents: list[str] = []
+    for record in projection.records:
+        if not isinstance(record, FeishuV2ProjectedRecord):
+            raise FeishuSourceValidationError("table projection contains an invalid record")
+        _validate_projected_record(record, table, schema_table, context)
+        try:
             if record.source_identity in source_identities:
-                raise FeishuSourceValidationError("business projection contains duplicate identity")
+                raise FeishuSourceValidationError(
+                    "table projection contains duplicate identity"
+                )
             if record.managed_key in managed_keys:
                 raise FeishuSourceValidationError(
-                    "business projection contains duplicate managed key"
+                    "table projection contains duplicate managed key"
                 )
-            # An exact record duplicate necessarily repeats both its source identity
-            # and managed key, so the two O(1)-average checks above reject it.
             identity_document = canonical_feishu_v2_identity_document(
                 table.key,
                 record.record_type,
                 context.identity_spec(table.key, record.record_type).identity_fields,
                 record.source_identity,
             )
-            if identity_document in canonical_identity_documents:
-                raise FeishuSourceValidationError(
-                    "business projection contains duplicate canonical identity"
-                )
-            source_identities.add(record.source_identity)
-            managed_keys.add(record.managed_key)
-            canonical_identity_documents.add(identity_document)
-            identity_documents.append(identity_document)
-        if tuple(identity_documents) != tuple(sorted(identity_documents)):
-            raise FeishuSourceValidationError("business projection record order is not canonical")
+        except FeishuSourceValidationError:
+            raise
+        except Exception:
+            raise FeishuSourceValidationError(
+                "table projection identity is not canonical"
+            ) from None
+        if identity_document in canonical_identity_documents:
+            raise FeishuSourceValidationError(
+                "table projection contains duplicate canonical identity"
+            )
+        source_identities.add(record.source_identity)
+        managed_keys.add(record.managed_key)
+        canonical_identity_documents.add(identity_document)
+        identity_documents.append(identity_document)
+    if tuple(identity_documents) != tuple(sorted(identity_documents)):
+        raise FeishuSourceValidationError("table projection record order is not canonical")
     return projection
+
+
+def _validate_feishu_v2_business_projection(
+    projection: FeishuV2BusinessProjection,
+    context: _FeishuV2ProjectionContext,
+) -> FeishuV2BusinessProjection:
+    """Validate a projection against one already-built metadata context."""
+
+    expected_table_keys = tuple(key for key, _name in CANONICAL_BUSINESS_TABLES)
+    actual_table_keys = tuple(table.table_key for table in projection.tables)
+    if actual_table_keys != expected_table_keys:
+        raise FeishuSourceValidationError("business projection table order is not canonical")
+    for table_projection in projection.tables:
+        _validate_feishu_v2_table_projection(table_projection, context)
+    return projection
+
+
+def validate_feishu_v2_table_projection(
+    projection: FeishuV2TableProjection,
+    *,
+    contract: FeishuBusinessDeliveryContract | None = None,
+    schema_plan: FeishuV2SchemaPlan | None = None,
+) -> FeishuV2TableProjection:
+    """Validate one exact canonical table projection with reusable metadata."""
+
+    if not isinstance(projection, FeishuV2TableProjection):
+        raise FeishuSourceValidationError("table projection has an unsupported model")
+    context = _projection_context_for_optional_metadata(contract, schema_plan)
+    return _validate_feishu_v2_table_projection(projection, context)
 
 
 def validate_feishu_v2_business_projection(
@@ -1759,5 +1817,6 @@ __all__ = [
     "normalize_feishu_logical_value",
     "normalize_feishu_v2_logical_value",
     "serialize_feishu_v2_tuple_text",
+    "validate_feishu_v2_table_projection",
     "validate_feishu_v2_business_projection",
 ]

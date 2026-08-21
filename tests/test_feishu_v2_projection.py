@@ -61,6 +61,7 @@ from src.feishu.business_projection import (
     normalize_feishu_v2_logical_value,
     serialize_feishu_v2_tuple_text,
     validate_feishu_v2_business_projection,
+    validate_feishu_v2_table_projection,
 )
 from src.feishu.business_schema import build_feishu_v2_schema_plan
 from src.feishu.errors import FeishuSourceValidationError
@@ -848,6 +849,33 @@ def test_validator_rejects_duplicate_projected_record_value() -> None:
     with pytest.raises(FeishuSourceValidationError):
         validate_feishu_v2_business_projection(
             _projection_with_duplicate_record(projection, "theme_monthly_history")
+        )
+
+
+def test_standalone_table_validator_matches_the_complete_projection_contract() -> None:
+    projection = build_feishu_v2_business_projection(_sources())
+    contract = build_feishu_business_delivery_contract()
+    schema_plan = build_feishu_v2_schema_plan(contract=contract)
+    for table in projection.tables:
+        assert (
+            validate_feishu_v2_table_projection(
+                table,
+                contract=contract,
+                schema_plan=schema_plan,
+            )
+            == table
+        )
+
+    table = _table(projection, "theme_decision_overview")
+    forged = replace(
+        table.records[0],
+        managed_key=f"ctta:v2:{table.table_key}:{'2' * 64}",
+    )
+    with pytest.raises(FeishuSourceValidationError):
+        validate_feishu_v2_table_projection(
+            replace(table, records=(forged,)),
+            contract=contract,
+            schema_plan=schema_plan,
         )
 
 

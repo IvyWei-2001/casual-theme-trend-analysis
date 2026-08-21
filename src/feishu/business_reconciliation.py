@@ -7,11 +7,12 @@ HTTP payload or applies a reconciliation plan.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
+from functools import lru_cache
 from types import MappingProxyType
-from typing import Final, Literal
+from typing import Any, Final, Literal
 
 from .business_contract import (
     CANONICAL_BUSINESS_TABLES,
@@ -28,6 +29,7 @@ from .business_projection import (
     FeishuV2TableProjection,
     is_valid_feishu_v2_managed_key,
     validate_feishu_v2_business_projection,
+    validate_feishu_v2_table_projection,
 )
 from .business_schema import (
     FeishuV2SchemaPlan,
@@ -56,6 +58,79 @@ FeishuV2ReconciliationBlockerCode = Literal[
     "duplicate_managed_keys",
     "stale_managed_records",
 ]
+
+
+class _FrozenTextList(list[object]):
+    """List-compatible immutable copy for Feishu Text response values."""
+
+    __slots__ = ()
+
+    def __init__(self, values: Iterable[object]) -> None:
+        list.__init__(self, tuple(values))
+
+    @staticmethod
+    def _reject(*_args: Any, **_kwargs: Any) -> None:
+        raise TypeError("snapshot value is immutable")
+
+    __setitem__ = _reject
+    __delitem__ = _reject
+    append = _reject
+    extend = _reject
+    insert = _reject
+    pop = _reject
+    clear = _reject
+    remove = _reject
+    reverse = _reject
+    sort = _reject
+
+    def __iadd__(self, _values: Any) -> _FrozenTextList:  # type: ignore[misc]
+        raise TypeError("snapshot value is immutable")
+
+    def __imul__(self, _value: Any) -> _FrozenTextList:  # type: ignore[misc]
+        raise TypeError("snapshot value is immutable")
+
+
+def _freeze_snapshot_value(value: object) -> object:
+    """Copy and recursively freeze supported nested snapshot containers."""
+
+    if isinstance(value, Mapping):
+        return MappingProxyType(
+            {
+                key: _freeze_snapshot_value(item)
+                for key, item in value.items()
+            }
+        )
+    if isinstance(value, list):
+        return _FrozenTextList(_freeze_snapshot_value(item) for item in value)
+    if isinstance(value, tuple):
+        return tuple(_freeze_snapshot_value(item) for item in value)
+    return value
+
+
+def _freeze_sync_record(record: FeishuSyncRecord) -> FeishuSyncRecord:
+    """Make a defensive immutable copy of one supplied typed record."""
+
+    if not isinstance(record.fields, Mapping):
+        raise FeishuManagedRecordIntegrityError(
+            "existing table snapshot record fields are malformed"
+        )
+    try:
+        fields = MappingProxyType(
+            {
+                key: _freeze_snapshot_value(value)
+                for key, value in record.fields.items()
+            }
+        )
+        primary_value = _freeze_snapshot_value(record.primary_value)
+    except Exception:
+        raise FeishuManagedRecordIntegrityError(
+            "existing table snapshot record values are malformed"
+        ) from None
+    return FeishuSyncRecord(
+        record_id=record.record_id,
+        primary_value=primary_value,  # type: ignore[arg-type]
+        fields=fields,
+    )
 
 
 class FeishuV2ExistingRecordClassification(StrEnum):
@@ -125,6 +200,7 @@ class FeishuV2ExistingTableSnapshot:
             raise FeishuManagedRecordIntegrityError(
                 "existing table snapshot contains an unsupported record model"
             )
+        normalized_records = tuple(_freeze_sync_record(record) for record in normalized_records)
         object.__setattr__(self, "records", normalized_records)
 
     @property
@@ -169,6 +245,30 @@ class FeishuV2NormalizedExistingRecord:
             raise FeishuManagedRecordIntegrityError(
                 "normalized existing managed fields are invalid"
             )
+        if self.classification is FeishuV2ExistingRecordClassification.MANAGED_CURRENT_TABLE:
+            if (
+                self.normalized_primary_value is None
+                or not is_valid_feishu_v2_managed_key(self.normalized_primary_value)
+                or not self.normalized_managed_fields
+            ):
+                raise FeishuManagedRecordIntegrityError(
+                    "managed existing record classification is inconsistent"
+                )
+        elif self.classification is FeishuV2ExistingRecordClassification.UNMANAGED_BLANK:
+            if self.normalized_primary_value is not None or self.normalized_managed_fields:
+                raise FeishuManagedRecordIntegrityError(
+                    "blank existing record classification is inconsistent"
+                )
+        elif self.classification is FeishuV2ExistingRecordClassification.UNMANAGED_NONBLANK:
+            if (
+                self.normalized_primary_value is None
+                or not self.normalized_primary_value.strip()
+                or self.normalized_primary_value.startswith(_V2_NAMESPACE_PREFIX)
+                or self.normalized_managed_fields
+            ):
+                raise FeishuManagedRecordIntegrityError(
+                    "nonblank existing record classification is inconsistent"
+                )
         object.__setattr__(
             self,
             "record_id",
@@ -177,7 +277,12 @@ class FeishuV2NormalizedExistingRecord:
         object.__setattr__(
             self,
             "normalized_managed_fields",
-            MappingProxyType(dict(self.normalized_managed_fields)),
+            MappingProxyType(
+                {
+                    key: _freeze_snapshot_value(value)
+                    for key, value in self.normalized_managed_fields.items()
+                }
+            ),
         )
 
     @property
@@ -213,6 +318,7 @@ class FeishuV2PlannedCreate:
     def __post_init__(self) -> None:
         if not isinstance(self.desired_record, FeishuV2ProjectedRecord):
             raise FeishuSourceValidationError("planned create has an unsupported desired record")
+        _validate_projected_record_for_action(self.desired_record)
 
     def __repr__(self) -> str:
         return (
@@ -234,15 +340,41 @@ class FeishuV2PlannedUpdate:
             raise FeishuManagedRecordIntegrityError("planned update identifier is invalid")
         if not isinstance(self.desired_record, FeishuV2ProjectedRecord):
             raise FeishuSourceValidationError("planned update has an unsupported desired record")
+        desired_field_names = _validate_projected_record_for_action(self.desired_record)
         if not isinstance(self.changed_fields, Mapping) or not self.changed_fields:
             raise FeishuSourceValidationError("planned update has no changed fields")
         if "technical_key" in self.changed_fields:
             raise FeishuSourceValidationError("planned update cannot change the technical key")
+        changed_field_names = tuple(self.changed_fields)
+        if any(field_name not in desired_field_names for field_name in changed_field_names):
+            raise FeishuSourceValidationError("planned update contains an unknown field")
+        expected_changed_order = tuple(
+            field_name
+            for field_name in desired_field_names
+            if field_name in self.changed_fields
+        )
+        if changed_field_names != expected_changed_order:
+            raise FeishuSourceValidationError("planned update field order is not canonical")
+        if any(
+            not _canonical_values_equal(
+                self.changed_fields[field_name],
+                self.desired_record.fields[field_name],
+            )
+            for field_name in changed_field_names
+        ):
+            raise FeishuSourceValidationError(
+                "planned update value differs from its desired record"
+            )
         object.__setattr__(self, "record_id", self.record_id.strip())
         object.__setattr__(
             self,
             "changed_fields",
-            MappingProxyType(dict(self.changed_fields)),
+            MappingProxyType(
+                {
+                    field_name: _freeze_snapshot_value(value)
+                    for field_name, value in self.changed_fields.items()
+                }
+            ),
         )
 
     @property
@@ -312,7 +444,8 @@ class FeishuV2TableReconciliationPlan:
         ):
             raise FeishuSourceValidationError("table reconciliation actions must be immutable")
         if not isinstance(self.blocker_codes, tuple) or any(
-            code not in {"duplicate_managed_keys", "stale_managed_records"}
+            not isinstance(code, str)
+            or code not in {"duplicate_managed_keys", "stale_managed_records"}
             for code in self.blocker_codes
         ):
             raise FeishuSourceValidationError("table reconciliation blocker codes are invalid")
@@ -323,6 +456,7 @@ class FeishuV2TableReconciliationPlan:
             raise FeishuSourceValidationError("table reconciliation stale policy is invalid")
         if not isinstance(self.is_safe_to_apply, bool):
             raise FeishuSourceValidationError("table reconciliation safety state is invalid")
+        validate_feishu_v2_table_reconciliation_plan(self)
 
     @property
     def duplicate_managed_key_count(self) -> int:
@@ -384,9 +518,12 @@ class FeishuV2BusinessReconciliationPlan:
             raise FeishuSourceValidationError(
                 "business reconciliation managed-key version is invalid"
             )
-        if not isinstance(self.table_plans, tuple) or tuple(
-            plan.table_key for plan in self.table_plans
-        ) != tuple(key for key, _name in CANONICAL_BUSINESS_TABLES):
+        if not isinstance(self.table_plans, tuple) or any(
+            not isinstance(plan, FeishuV2TableReconciliationPlan)
+            for plan in self.table_plans
+        ) or tuple(plan.table_key for plan in self.table_plans) != tuple(
+            key for key, _name in CANONICAL_BUSINESS_TABLES
+        ):
             raise FeishuSourceValidationError("business reconciliation table order is invalid")
         counts = (
             self.desired_record_count,
@@ -408,12 +545,14 @@ class FeishuV2BusinessReconciliationPlan:
         ):
             raise FeishuSourceValidationError("business reconciliation plan has invalid counts")
         if not isinstance(self.blocker_codes, tuple) or any(
-            code not in {"duplicate_managed_keys", "stale_managed_records"}
+            not isinstance(code, str)
+            or code not in {"duplicate_managed_keys", "stale_managed_records"}
             for code in self.blocker_codes
         ):
             raise FeishuSourceValidationError("business reconciliation blocker codes are invalid")
         if not isinstance(self.is_safe_to_apply, bool):
             raise FeishuSourceValidationError("business reconciliation safety state is invalid")
+        validate_feishu_v2_business_reconciliation_plan(self)
 
     @property
     def tables(self) -> tuple[FeishuV2TableReconciliationPlan, ...]:
@@ -461,13 +600,21 @@ class FeishuV2ReconciliationSafetyError(FeishuSyncIntegrityError):
     def __init__(
         self,
         blocker_codes: tuple[FeishuV2ReconciliationBlockerCode, ...],
+        duplicate_managed_key_group_count: int,
+        stale_managed_record_count: int,
         blocked_table_count: int,
     ) -> None:
         self.blocker_codes = blocker_codes
+        self.duplicate_managed_key_group_count = duplicate_managed_key_group_count
+        self.stale_managed_record_count = stale_managed_record_count
         self.blocked_table_count = blocked_table_count
         super().__init__(
             "FEISHU-004 reconciliation is blocked; "
             f"blocker_codes={blocker_codes!r}; "
+            "duplicate_managed_key_group_count="
+            f"{duplicate_managed_key_group_count!r}; "
+            "stale_managed_record_count="
+            f"{stale_managed_record_count!r}; "
             f"blocked_table_count={blocked_table_count!r}"
         )
 
@@ -475,6 +622,10 @@ class FeishuV2ReconciliationSafetyError(FeishuSyncIntegrityError):
         return (
             "FeishuV2ReconciliationSafetyError("
             f"blocker_codes={self.blocker_codes!r}, "
+            "duplicate_managed_key_group_count="
+            f"{self.duplicate_managed_key_group_count!r}, "
+            "stale_managed_record_count="
+            f"{self.stale_managed_record_count!r}, "
             f"blocked_table_count={self.blocked_table_count!r})"
         )
 
@@ -514,6 +665,13 @@ def _build_reconciliation_metadata() -> _FeishuV2ReconciliationMetadata:
     )
 
 
+@lru_cache(maxsize=1)
+def _cached_reconciliation_metadata() -> _FeishuV2ReconciliationMetadata:
+    """Reuse one validated immutable metadata context for action checks."""
+
+    return _build_reconciliation_metadata()
+
+
 def _metadata_table(
     metadata: _FeishuV2ReconciliationMetadata,
     table_key: str,
@@ -538,6 +696,331 @@ def _canonical_field_specs(
     if tuple(field_types) != expected_names:
         raise FeishuSourceValidationError("reconciliation field order is not canonical")
     return tuple((name, field_types[name]) for name in expected_names)
+
+
+def _validate_projected_record_for_action(
+    record: FeishuV2ProjectedRecord,
+) -> tuple[str, ...]:
+    """Apply the exact shared Phase C1 table validator to one action record."""
+
+    if not isinstance(record, FeishuV2ProjectedRecord):
+        raise FeishuSourceValidationError("reconciliation action has an unsupported record")
+    metadata = _cached_reconciliation_metadata()
+    table, schema_table = _metadata_table(metadata, record.table_key)
+    candidate = FeishuV2TableProjection(
+        table_key=table.key,
+        table_name=table.name,
+        records=(record,),
+        logical_field_count=len(table.fields),
+        non_primary_field_count=schema_table.non_primary_field_count,
+    )
+    validate_feishu_v2_table_projection(
+        candidate,
+        contract=metadata.contract,
+        schema_plan=metadata.schema_plan,
+    )
+    return tuple(field.name for field in schema_table.non_primary_fields)
+
+
+def validate_feishu_v2_table_reconciliation_plan(
+    plan: FeishuV2TableReconciliationPlan,
+) -> FeishuV2TableReconciliationPlan:
+    """Validate all counts, actions, blockers, and invariants for one table."""
+
+    if not isinstance(plan, FeishuV2TableReconciliationPlan):
+        raise FeishuSourceValidationError(
+            "table reconciliation plan has an unsupported model"
+        )
+    if plan.table_key not in _CANONICAL_TABLE_KEYS:
+        raise FeishuSourceValidationError(
+            "table reconciliation plan has a noncanonical table key"
+        )
+    counts = (
+        plan.desired_record_count,
+        plan.current_record_count,
+        plan.managed_record_count,
+        plan.unmanaged_blank_count,
+        plan.unmanaged_nonblank_count,
+        plan.duplicate_managed_key_group_count,
+        plan.stale_managed_record_count,
+        plan.create_count,
+        plan.update_count,
+        plan.unchanged_count,
+        plan.changed_field_count,
+    )
+    if any(
+        isinstance(count, bool) or not isinstance(count, int) or count < 0
+        for count in counts
+    ):
+        raise FeishuSourceValidationError("table reconciliation plan has invalid counts")
+    if not isinstance(plan.blocker_codes, tuple) or any(
+        not isinstance(code, str)
+        or code not in {"duplicate_managed_keys", "stale_managed_records"}
+        for code in plan.blocker_codes
+    ):
+        raise FeishuSourceValidationError("table reconciliation blocker codes are invalid")
+    if not isinstance(plan.is_safe_to_apply, bool):
+        raise FeishuSourceValidationError("table reconciliation safety state is invalid")
+    if plan.stale_record_policy != "fail_before_write":
+        raise FeishuSourceValidationError(
+            "table reconciliation stale policy is not canonical"
+        )
+    if not isinstance(plan.planned_creates, tuple) or not isinstance(
+        plan.planned_updates,
+        tuple,
+    ):
+        raise FeishuSourceValidationError("table reconciliation actions must be immutable")
+    if any(not isinstance(action, FeishuV2PlannedCreate) for action in plan.planned_creates):
+        raise FeishuSourceValidationError("table reconciliation creates are invalid")
+    if any(not isinstance(action, FeishuV2PlannedUpdate) for action in plan.planned_updates):
+        raise FeishuSourceValidationError("table reconciliation updates are invalid")
+    expected_blockers = tuple(
+        code
+        for code in ("duplicate_managed_keys", "stale_managed_records")
+        if code in plan.blocker_codes
+    )
+    if plan.blocker_codes != expected_blockers:
+        raise FeishuSourceValidationError(
+            "table reconciliation blocker codes are not canonical"
+        )
+
+    action_managed_keys: set[str] = set()
+    update_record_ids: set[str] = set()
+    for create_action in plan.planned_creates:
+        desired_field_names = _validate_projected_record_for_action(
+            create_action.desired_record
+        )
+        if create_action.desired_record.table_key != plan.table_key:
+            raise FeishuSourceValidationError(
+                "table reconciliation create belongs to another table"
+            )
+        if tuple(create_action.desired_record.fields) != desired_field_names:
+            raise FeishuSourceValidationError(
+                "table reconciliation create fields are not canonical"
+            )
+        managed_key = create_action.desired_record.managed_key
+        if managed_key in action_managed_keys:
+            raise FeishuSourceValidationError(
+                "table reconciliation actions contain a duplicate desired record"
+            )
+        action_managed_keys.add(managed_key)
+    for update_action in plan.planned_updates:
+        desired_field_names = _validate_projected_record_for_action(
+            update_action.desired_record
+        )
+        if update_action.desired_record.table_key != plan.table_key:
+            raise FeishuSourceValidationError(
+                "table reconciliation update belongs to another table"
+            )
+        if tuple(update_action.desired_record.fields) != desired_field_names:
+            raise FeishuSourceValidationError(
+                "table reconciliation update fields are not canonical"
+            )
+        managed_key = update_action.desired_record.managed_key
+        if managed_key in action_managed_keys:
+            raise FeishuSourceValidationError(
+                "table reconciliation actions contain a duplicate desired record"
+            )
+        action_managed_keys.add(managed_key)
+        if update_action.record_id in update_record_ids:
+            raise FeishuSourceValidationError(
+                "table reconciliation updates contain a duplicate target"
+            )
+        update_record_ids.add(update_action.record_id)
+
+    if plan.create_count != len(plan.planned_creates):
+        raise FeishuSourceValidationError("table reconciliation create count is inconsistent")
+    if plan.update_count != len(plan.planned_updates):
+        raise FeishuSourceValidationError("table reconciliation update count is inconsistent")
+    if plan.changed_field_count != sum(
+        len(action.changed_fields) for action in plan.planned_updates
+    ):
+        raise FeishuSourceValidationError(
+            "table reconciliation changed-field count is inconsistent"
+        )
+    if plan.current_record_count != (
+        plan.managed_record_count
+        + plan.unmanaged_blank_count
+        + plan.unmanaged_nonblank_count
+    ):
+        raise FeishuSourceValidationError(
+            "table reconciliation current-record accounting is inconsistent"
+        )
+    if plan.duplicate_managed_key_group_count > plan.managed_record_count:
+        raise FeishuSourceValidationError(
+            "table reconciliation duplicate-group count is inconsistent"
+        )
+    if plan.stale_managed_record_count > plan.managed_record_count:
+        raise FeishuSourceValidationError(
+            "table reconciliation stale-record count is inconsistent"
+        )
+    if (plan.duplicate_managed_key_group_count > 0) != (
+        "duplicate_managed_keys" in plan.blocker_codes
+    ):
+        raise FeishuSourceValidationError(
+            "table reconciliation duplicate blocker accounting is inconsistent"
+        )
+    if (plan.stale_managed_record_count > 0) != (
+        "stale_managed_records" in plan.blocker_codes
+    ):
+        raise FeishuSourceValidationError(
+            "table reconciliation stale blocker accounting is inconsistent"
+        )
+    if plan.duplicate_managed_key_group_count and (
+        plan.planned_creates
+        or plan.planned_updates
+        or plan.create_count
+        or plan.update_count
+        or plan.unchanged_count
+        or plan.changed_field_count
+    ):
+        raise FeishuSourceValidationError(
+            "table reconciliation duplicate blocker has write actions"
+        )
+    if not plan.duplicate_managed_key_group_count:
+        if plan.managed_record_count != (
+            plan.update_count
+            + plan.unchanged_count
+            + plan.stale_managed_record_count
+        ):
+            raise FeishuSourceValidationError(
+                "table reconciliation managed-record accounting is inconsistent"
+            )
+        if plan.desired_record_count != (
+            plan.create_count + plan.update_count + plan.unchanged_count
+        ):
+            raise FeishuSourceValidationError(
+                "table reconciliation desired-record accounting is inconsistent"
+            )
+    if plan.is_safe_to_apply != (not plan.blocker_codes):
+        raise FeishuSourceValidationError(
+            "table reconciliation safety state is inconsistent"
+        )
+    return plan
+
+
+def validate_feishu_v2_business_reconciliation_plan(
+    plan: FeishuV2BusinessReconciliationPlan,
+) -> FeishuV2BusinessReconciliationPlan:
+    """Validate complete five-table aggregate reconciliation invariants."""
+
+    if not isinstance(plan, FeishuV2BusinessReconciliationPlan):
+        raise FeishuSourceValidationError(
+            "business reconciliation plan has an unsupported model"
+        )
+    if plan.contract_version != FEISHU_BUSINESS_CONTRACT_VERSION:
+        raise FeishuSourceValidationError(
+            "business reconciliation contract version is invalid"
+        )
+    if plan.managed_key_version != FEISHU_V2_MANAGED_KEY_VERSION:
+        raise FeishuSourceValidationError(
+            "business reconciliation managed-key version is invalid"
+        )
+    expected_table_keys = tuple(key for key, _name in CANONICAL_BUSINESS_TABLES)
+    if not isinstance(plan.table_plans, tuple) or any(
+        not isinstance(table_plan, FeishuV2TableReconciliationPlan)
+        for table_plan in plan.table_plans
+    ) or tuple(table_plan.table_key for table_plan in plan.table_plans) != expected_table_keys:
+        raise FeishuSourceValidationError(
+            "business reconciliation table order is invalid"
+        )
+    counts = (
+        plan.desired_record_count,
+        plan.current_record_count,
+        plan.managed_record_count,
+        plan.unmanaged_blank_count,
+        plan.unmanaged_nonblank_count,
+        plan.duplicate_managed_key_group_count,
+        plan.stale_managed_record_count,
+        plan.create_count,
+        plan.update_count,
+        plan.unchanged_count,
+        plan.changed_field_count,
+        plan.blocked_table_count,
+    )
+    if any(
+        isinstance(count, bool) or not isinstance(count, int) or count < 0
+        for count in counts
+    ):
+        raise FeishuSourceValidationError("business reconciliation plan has invalid counts")
+    if not isinstance(plan.blocker_codes, tuple) or any(
+        not isinstance(code, str)
+        or code not in {"duplicate_managed_keys", "stale_managed_records"}
+        for code in plan.blocker_codes
+    ):
+        raise FeishuSourceValidationError("business reconciliation blocker codes are invalid")
+    if not isinstance(plan.is_safe_to_apply, bool):
+        raise FeishuSourceValidationError("business reconciliation safety state is invalid")
+    for table_plan in plan.table_plans:
+        validate_feishu_v2_table_reconciliation_plan(table_plan)
+
+    table_sums = {
+        field_name: sum(getattr(table_plan, field_name) for table_plan in plan.table_plans)
+        for field_name in (
+            "desired_record_count",
+            "current_record_count",
+            "managed_record_count",
+            "unmanaged_blank_count",
+            "unmanaged_nonblank_count",
+            "duplicate_managed_key_group_count",
+            "stale_managed_record_count",
+            "create_count",
+            "update_count",
+            "unchanged_count",
+            "changed_field_count",
+        )
+    }
+    if any(getattr(plan, field_name) != expected for field_name, expected in table_sums.items()):
+        raise FeishuSourceValidationError(
+            "business reconciliation aggregate counts are inconsistent"
+        )
+    expected_blocked_table_count = sum(
+        not table_plan.is_safe_to_apply for table_plan in plan.table_plans
+    )
+    if plan.blocked_table_count != expected_blocked_table_count:
+        raise FeishuSourceValidationError(
+            "business reconciliation blocked-table count is inconsistent"
+        )
+    expected_blockers = tuple(
+        code
+        for code in ("duplicate_managed_keys", "stale_managed_records")
+        if any(code in table_plan.blocker_codes for table_plan in plan.table_plans)
+    )
+    if plan.blocker_codes != expected_blockers:
+        raise FeishuSourceValidationError(
+            "business reconciliation blocker codes are not canonical"
+        )
+    if plan.current_record_count != (
+        plan.managed_record_count
+        + plan.unmanaged_blank_count
+        + plan.unmanaged_nonblank_count
+    ):
+        raise FeishuSourceValidationError(
+            "business reconciliation current-record accounting is inconsistent"
+        )
+    if not plan.duplicate_managed_key_group_count:
+        if plan.managed_record_count != (
+            plan.update_count
+            + plan.unchanged_count
+            + plan.stale_managed_record_count
+        ):
+            raise FeishuSourceValidationError(
+                "business reconciliation managed-record accounting is inconsistent"
+            )
+        if plan.desired_record_count != (
+            plan.create_count + plan.update_count + plan.unchanged_count
+        ):
+            raise FeishuSourceValidationError(
+                "business reconciliation desired-record accounting is inconsistent"
+            )
+    expected_safe = not plan.blocker_codes and all(
+        table_plan.is_safe_to_apply for table_plan in plan.table_plans
+    )
+    if plan.is_safe_to_apply != expected_safe:
+        raise FeishuSourceValidationError(
+            "business reconciliation safety state is inconsistent"
+        )
+    return plan
 
 
 def _normalize_existing_record(
@@ -675,40 +1158,6 @@ def normalize_feishu_v2_existing_record(
     )
 
 
-def _validate_desired_table_projection(
-    desired_table_projection: FeishuV2TableProjection,
-    metadata: _FeishuV2ReconciliationMetadata,
-) -> tuple[FeishuBusinessTableSpec, FeishuV2TableSchemaPlan, tuple[tuple[str, str], ...]]:
-    if not isinstance(desired_table_projection, FeishuV2TableProjection):
-        raise FeishuSourceValidationError("desired table projection has an unsupported model")
-    table, schema_table = _metadata_table(metadata, desired_table_projection.table_key)
-    field_specs = _canonical_field_specs(table, schema_table)
-    expected_fields = tuple(field_name for field_name, _logical_type in field_specs)
-    if desired_table_projection.table_name != table.name:
-        raise FeishuSourceValidationError("desired table projection name is not canonical")
-    if desired_table_projection.logical_field_count != len(table.fields):
-        raise FeishuSourceValidationError("desired table projection field count is invalid")
-    if desired_table_projection.non_primary_field_count != len(expected_fields):
-        raise FeishuSourceValidationError("desired table projection non-primary count is invalid")
-    seen_keys: set[str] = set()
-    for record in desired_table_projection.records:
-        if record.table_key != table.key:
-            raise FeishuSourceValidationError("desired record table key is not canonical")
-        if not is_valid_feishu_v2_managed_key(
-            record.managed_key,
-            expected_table_key=table.key,
-        ):
-            raise FeishuSourceValidationError("desired record managed key is invalid")
-        if record.managed_key in seen_keys:
-            raise FeishuSourceValidationError(
-                "desired table projection contains duplicate managed keys"
-            )
-        seen_keys.add(record.managed_key)
-        if tuple(record.fields) != expected_fields:
-            raise FeishuSourceValidationError("desired record field order is not canonical")
-    return table, schema_table, field_specs
-
-
 def _build_table_reconciliation_plan(
     desired_table_projection: FeishuV2TableProjection,
     existing_table_snapshot: FeishuV2ExistingTableSnapshot,
@@ -718,6 +1167,11 @@ def _build_table_reconciliation_plan(
         raise FeishuSourceValidationError(
             "desired table projection has an unsupported model"
         )
+    validate_feishu_v2_table_projection(
+        desired_table_projection,
+        contract=metadata.contract,
+        schema_plan=metadata.schema_plan,
+    )
     if not isinstance(existing_table_snapshot, FeishuV2ExistingTableSnapshot):
         raise FeishuManagedRecordIntegrityError(
             "existing table snapshot has an unsupported model"
@@ -726,10 +1180,8 @@ def _build_table_reconciliation_plan(
         raise FeishuManagedRecordIntegrityError(
             "desired and existing table keys do not match"
         )
-    table, _schema_table, field_specs = _validate_desired_table_projection(
-        desired_table_projection,
-        metadata,
-    )
+    table, schema_table = _metadata_table(metadata, desired_table_projection.table_key)
+    field_specs = _canonical_field_specs(table, schema_table)
     analysis = _analyze_existing_snapshot(existing_table_snapshot, metadata)
     desired_keys = {record.managed_key for record in desired_table_projection.records}
     stale_count = sum(
@@ -897,10 +1349,13 @@ def require_feishu_v2_reconciliation_safe_to_apply(
         raise FeishuSyncIntegrityError(
             "FEISHU-004 reconciliation safety gate received an unsupported plan"
         )
-    if plan.blocker_codes or not plan.is_safe_to_apply:
+    validated_plan = validate_feishu_v2_business_reconciliation_plan(plan)
+    if not validated_plan.is_safe_to_apply:
         raise FeishuV2ReconciliationSafetyError(
-            plan.blocker_codes,
-            plan.blocked_table_count,
+            validated_plan.blocker_codes,
+            validated_plan.duplicate_managed_key_group_count,
+            validated_plan.stale_managed_record_count,
+            validated_plan.blocked_table_count,
         )
 
 
@@ -919,4 +1374,6 @@ __all__ = [
     "build_feishu_v2_table_reconciliation_plan",
     "normalize_feishu_v2_existing_record",
     "require_feishu_v2_reconciliation_safe_to_apply",
+    "validate_feishu_v2_business_reconciliation_plan",
+    "validate_feishu_v2_table_reconciliation_plan",
 ]

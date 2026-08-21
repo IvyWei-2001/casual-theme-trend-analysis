@@ -105,6 +105,7 @@ from .business_projection import (
     normalize_feishu_v2_logical_value,
     serialize_feishu_v2_tuple_text,
     validate_feishu_v2_business_projection,
+    validate_feishu_v2_table_projection,
 )
 from .business_reconciliation import (
     FeishuV2BusinessReconciliationPlan,
@@ -121,6 +122,8 @@ from .business_reconciliation import (
     build_feishu_v2_table_reconciliation_plan,
     normalize_feishu_v2_existing_record,
     require_feishu_v2_reconciliation_safe_to_apply,
+    validate_feishu_v2_business_reconciliation_plan,
+    validate_feishu_v2_table_reconciliation_plan,
 )
 from .business_schema import (
     FEISHU_V2_CAPABILITY_API_COVERAGE,
@@ -367,6 +370,7 @@ __all__ = [
     "normalize_feishu_v2_logical_value",
     "serialize_feishu_v2_tuple_text",
     "validate_feishu_v2_business_projection",
+    "validate_feishu_v2_table_projection",
     "FeishuV2BusinessReconciliationPlan",
     "FeishuV2ExistingRecordClassification",
     "FeishuV2ExistingTableSnapshot",
@@ -381,6 +385,8 @@ __all__ = [
     "build_feishu_v2_table_reconciliation_plan",
     "normalize_feishu_v2_existing_record",
     "require_feishu_v2_reconciliation_safe_to_apply",
+    "validate_feishu_v2_business_reconciliation_plan",
+    "validate_feishu_v2_table_reconciliation_plan",
     "DEFAULT_FEISHU_RECORD_WRITE_BATCH_SIZE",
     "MANAGED_KEY_PATTERN",
     "PRIMARY_FIELD_NAME",
