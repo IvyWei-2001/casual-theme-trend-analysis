@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from urllib.parse import quote
 
@@ -64,6 +65,35 @@ def _app_config_values(**overrides: object) -> dict[str, object]:
     return values
 
 
+def _delivery_json_text(
+    *,
+    role_view_json: str = '{"analyst":"vew_analyst"}',
+    write_batch_json: str = '"write_batch_size":100',
+) -> str:
+    return (
+        '{"table_targets":'
+        + json.dumps(TABLE_VALUES, separators=(",", ":"))
+        + ',"role_view_targets":'
+        + role_view_json
+        + ',"presentation_url":"https://example.test/feishu-v2"'
+        + ',"chat_ids":["chat_one","chat_two"]'
+        + ","
+        + write_batch_json
+        + ',"app_id":"cli_a_secret_safe_id"'
+        + ',"app_secret":"shared_app_secret_value"'
+        + ',"bitable_app_token":"shared_bitable_app_token_value"'
+        + '}'
+    )
+
+
+def _assert_sanitized_error(error: FeishuConfigurationError, *submitted_values: str) -> None:
+    rendered = str(error) + repr(error)
+    for submitted_value in submitted_values:
+        assert submitted_value not in rendered
+    assert not isinstance(error, ValidationError)
+    assert not hasattr(error, "errors")
+
+
 def test_general_app_config_bootstraps_without_any_v2_settings(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -116,6 +146,141 @@ def test_malformed_unused_v2_batch_setting_is_deferred_until_the_dedicated_build
 
     valid = AppConfig.model_validate(_app_config_values(feishu_v2_write_batch_size="100"))
     assert valid.build_feishu_v2_delivery_config().write_batch_size == 100
+
+
+@pytest.mark.parametrize(
+    ("field_name", "malformed_value", "submitted_value"),
+    [
+        ("feishu_v2_decision_table_id", {"raw": "tbl_lazy_target"}, "tbl_lazy_target"),
+        ("feishu_v2_decision_table_id", ["tbl_lazy_target"], "tbl_lazy_target"),
+        ("feishu_v2_decision_table_id", 424242, "424242"),
+        ("feishu_v2_role_view_ids", {"analyst": "bad_lazy_view"}, "bad_lazy_view"),
+        ("feishu_v2_chat_ids", ["chat_lazy", 7], "chat_lazy"),
+        ("feishu_v2_presentation_url", {"url": "https://lazy.invalid"}, "lazy.invalid"),
+        ("feishu_v2_write_batch_size", {"size": "lazy_batch"}, "lazy_batch"),
+    ],
+)
+def test_all_malformed_v2_values_are_retained_until_the_dedicated_builder(
+    field_name: str,
+    malformed_value: object,
+    submitted_value: str,
+) -> None:
+    config = AppConfig.model_validate(_app_config_values(**{field_name: malformed_value}))
+
+    assert getattr(config, field_name) == malformed_value
+    with pytest.raises(FeishuConfigurationError) as error:
+        config.build_feishu_v2_delivery_config()
+    _assert_sanitized_error(error.value, submitted_value)
+
+
+def test_yaml_structured_v2_values_remain_raw_until_the_dedicated_builder(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    config_file = tmp_path / "app.yaml"
+    config_file.write_text(
+        "\n".join(
+            (
+                f"feishu_app_id: {SHARED_VALUES['app_id']}",
+                f"feishu_app_secret: {SHARED_VALUES['app_secret']}",
+                f"feishu_bitable_app_token: {SHARED_VALUES['bitable_app_token']}",
+                f"feishu_v2_decision_table_id: {TABLE_VALUES['decision_table_id']}",
+                f"feishu_v2_monthly_history_table_id: {TABLE_VALUES['monthly_history_table_id']}",
+                f"feishu_v2_subgenre_fit_table_id: {TABLE_VALUES['subgenre_fit_table_id']}",
+                "feishu_v2_representative_game_table_id: "
+                f"{TABLE_VALUES['representative_game_table_id']}",
+                "feishu_v2_metric_data_quality_table_id: "
+                f"{TABLE_VALUES['metric_data_quality_table_id']}",
+                "feishu_v2_role_view_ids:",
+                "  analyst: vew_analyst",
+                "feishu_v2_chat_ids:",
+                "  - chat_one",
+                "  - chat_two",
+                "feishu_v2_write_batch_size: 100",
+            )
+        ),
+        encoding="utf-8",
+    )
+
+    config = load_config(config_file, environ={})
+
+    assert config.feishu_v2_role_view_ids == {"analyst": "vew_analyst"}
+    assert config.feishu_v2_chat_ids == ["chat_one", "chat_two"]
+    delivery = config.build_feishu_v2_delivery_config()
+    assert delivery.role_view_targets.analyst == "vew_analyst"
+    assert delivery.chat_ids == ("chat_one", "chat_two")
+
+
+def test_environment_json_and_csv_v2_values_remain_exact_until_the_builder(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    environment = {
+        "APP_FEISHU_APP_ID": SHARED_VALUES["app_id"],
+        "APP_FEISHU_APP_SECRET": SHARED_VALUES["app_secret"],
+        "APP_FEISHU_BITABLE_APP_TOKEN": SHARED_VALUES["bitable_app_token"],
+        "APP_FEISHU_V2_DECISION_TABLE_ID": TABLE_VALUES["decision_table_id"],
+        "APP_FEISHU_V2_MONTHLY_HISTORY_TABLE_ID": TABLE_VALUES["monthly_history_table_id"],
+        "APP_FEISHU_V2_SUBGENRE_FIT_TABLE_ID": TABLE_VALUES["subgenre_fit_table_id"],
+        "APP_FEISHU_V2_REPRESENTATIVE_GAME_TABLE_ID": TABLE_VALUES[
+            "representative_game_table_id"
+        ],
+        "APP_FEISHU_V2_METRIC_DATA_QUALITY_TABLE_ID": TABLE_VALUES[
+            "metric_data_quality_table_id"
+        ],
+        "APP_FEISHU_V2_ROLE_VIEW_IDS": '{"analyst":"vew_analyst"}',
+        "APP_FEISHU_V2_CHAT_IDS": "chat_one,chat_two",
+        "APP_FEISHU_V2_WRITE_BATCH_SIZE": "100",
+    }
+
+    config = load_config(environ=environment)
+
+    assert config.feishu_v2_role_view_ids == environment["APP_FEISHU_V2_ROLE_VIEW_IDS"]
+    assert config.feishu_v2_chat_ids == environment["APP_FEISHU_V2_CHAT_IDS"]
+    delivery = config.build_feishu_v2_delivery_config()
+    assert delivery.role_view_targets.analyst == "vew_analyst"
+    assert delivery.chat_ids == ("chat_one", "chat_two")
+
+
+def test_app_config_accepts_all_raw_v2_shapes_without_v2_validation() -> None:
+    raw_values = {
+        "feishu_v2_decision_table_id": True,
+        "feishu_v2_monthly_history_table_id": 123,
+        "feishu_v2_subgenre_fit_table_id": None,
+        "feishu_v2_representative_game_table_id": ["tbl_raw_list"],
+        "feishu_v2_metric_data_quality_table_id": {"raw": "tbl_raw_mapping"},
+        "feishu_v2_role_view_ids": False,
+        "feishu_v2_presentation_url": 456,
+        "feishu_v2_chat_ids": ["chat_raw_shape"],
+        "feishu_v2_write_batch_size": {"raw": "batch_shape"},
+    }
+
+    config = AppConfig.model_validate(_app_config_values(**raw_values))
+
+    for field_name, raw_value in raw_values.items():
+        assert getattr(config, field_name) == raw_value
+
+
+def test_app_config_v2_repr_and_serialization_mask_sensitive_raw_shapes() -> None:
+    config = AppConfig.model_validate(
+        _app_config_values(
+            feishu_v2_decision_table_id="tbl_serialized_raw",
+            feishu_v2_role_view_ids={"analyst": "vew_serialized_raw"},
+            feishu_v2_presentation_url="https://serialized.example",
+            feishu_v2_chat_ids=["chat_serialized_raw"],
+        )
+    )
+    rendered = repr(config) + config.model_dump_json()
+
+    for sensitive_value in (
+        "tbl_serialized_raw",
+        "vew_serialized_raw",
+        "serialized.example",
+        "chat_serialized_raw",
+    ):
+        assert sensitive_value not in rendered
 
 
 @pytest.mark.parametrize(
@@ -246,15 +411,79 @@ def test_non_string_presentation_url_is_not_silently_treated_as_absent() -> None
         FeishuV2DeliveryConfig.from_values(**_delivery_values(presentation_url=123))
 
 
-@pytest.mark.parametrize("batch_size", [0, -1, 1001, True, "invalid"])
+@pytest.mark.parametrize(
+    "batch_size",
+    [0, -1, 1001, True, False, 100.5, {}, [], "invalid"],
+)
 def test_v2_batch_size_reuses_current_project_range(batch_size: object) -> None:
-    with pytest.raises(FeishuConfigurationError):
+    with pytest.raises(FeishuConfigurationError) as error:
         FeishuV2DeliveryConfig.from_values(**_delivery_values(write_batch_size=batch_size))
+    _assert_sanitized_error(error.value, "100.5", "batch")
 
 
 def test_v2_batch_size_string_is_parsed_only_at_the_delivery_boundary() -> None:
     config = FeishuV2DeliveryConfig.from_values(**_delivery_values(write_batch_size="100"))
     assert config.write_batch_size == 100
+
+
+def test_v2_batch_size_omitted_or_null_uses_the_default() -> None:
+    omitted_values = _delivery_values()
+    del omitted_values["write_batch_size"]
+
+    omitted = FeishuV2DeliveryConfig.from_values(**omitted_values)
+    null_value = FeishuV2DeliveryConfig.from_values(
+        **_delivery_values(write_batch_size=None)
+    )
+
+    assert omitted.write_batch_size == FEISHU_V2_WRITE_BATCH_SIZE_DEFAULT
+    assert null_value.write_batch_size == FEISHU_V2_WRITE_BATCH_SIZE_DEFAULT
+
+
+def test_public_json_validation_rejects_duplicate_keys_at_every_entrypoint() -> None:
+    duplicate_role_json = '{"analyst":"vew_one","analyst":"vew_two"}'
+
+    with pytest.raises(FeishuConfigurationError) as role_model_error:
+        FeishuV2RoleViewTargets.model_validate_json(duplicate_role_json)
+    _assert_sanitized_error(role_model_error.value, "vew_one", "vew_two")
+
+    with pytest.raises(FeishuConfigurationError) as role_from_json_error:
+        FeishuV2RoleViewTargets.from_json(duplicate_role_json)
+    _assert_sanitized_error(role_from_json_error.value, "vew_one", "vew_two")
+
+    with pytest.raises(FeishuConfigurationError) as nested_delivery_error:
+        FeishuV2DeliveryConfig.model_validate_json(
+            _delivery_json_text(role_view_json=duplicate_role_json)
+        )
+    _assert_sanitized_error(nested_delivery_error.value, "vew_one", "vew_two")
+
+    with pytest.raises(FeishuConfigurationError) as top_level_delivery_error:
+        FeishuV2DeliveryConfig.model_validate_json(
+            _delivery_json_text(write_batch_json='"write_batch_size":100,"write_batch_size":101')
+        )
+    _assert_sanitized_error(top_level_delivery_error.value, "100", "101")
+
+
+def test_public_json_validation_rejects_invalid_json_without_exposing_input() -> None:
+    invalid_json = '{"analyst":"submitted_json_value"'
+
+    with pytest.raises(FeishuConfigurationError) as role_error:
+        FeishuV2RoleViewTargets.model_validate_json(invalid_json)
+    _assert_sanitized_error(role_error.value, "submitted_json_value")
+
+    with pytest.raises(FeishuConfigurationError) as delivery_error:
+        FeishuV2DeliveryConfig.model_validate_json(invalid_json)
+    _assert_sanitized_error(delivery_error.value, "submitted_json_value")
+
+
+def test_public_json_validation_accepts_valid_input_deterministically() -> None:
+    role = FeishuV2RoleViewTargets.model_validate_json('{"analyst":"vew_analyst"}')
+    first = FeishuV2DeliveryConfig.model_validate_json(_delivery_json_text())
+    second = FeishuV2DeliveryConfig.model_validate_json(_delivery_json_text())
+
+    assert role.analyst == "vew_analyst"
+    assert first.model_dump_json() == second.model_dump_json()
+    assert first.role_view_targets.analyst == "vew_analyst"
+    assert first.write_batch_size == 100
 
 
 def test_v2_identifiers_credentials_urls_and_chats_do_not_appear_in_repr_or_errors() -> None:

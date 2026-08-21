@@ -224,7 +224,10 @@ Phase B adds immutable typed models for the five table targets, optional role
 view targets, and the complete config-aware delivery settings while reusing
 the existing shared Feishu credentials and Bitable app token.  General
 bootstrap remains usable without V2 settings, including malformed unused V2
-environment values; the dedicated builder is the only V2 validation boundary.
+YAML, direct, and environment values; the dedicated builder is the only V2
+validation boundary.  Structured YAML/direct role-view and chat inputs remain
+raw until that builder, while duplicate JSON object keys are rejected at every
+supported public JSON entrypoint.
 Public V2 validation errors are sanitized, the five physical table targets are
 pairwise distinct, explicit role-view nulls are rejected, and presentation URL
 checks include valid ports and bounded percent-decoding token rejection.  Its

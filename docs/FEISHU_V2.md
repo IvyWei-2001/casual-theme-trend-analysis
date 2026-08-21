@@ -366,9 +366,10 @@ a secret app token.
 
 ## 7. Future multi-table configuration contract
 
-Phase B adds typed optional `AppConfig` fields for these names and a dedicated
-config-aware builder for future live/dry-run delivery operations.  General
-bootstrap remains valid with all V2 values absent.  The credential-free
+Phase B adds nine raw optional `AppConfig` inputs for these names and a
+dedicated typed, config-aware builder for future live/dry-run delivery
+operations.  General bootstrap remains valid with all V2 values absent.  The
+credential-free
 `plan-feishu-v2 --plan-only` path does not instantiate `AppConfig`, read `.env`,
 YAML, environment values, credentials, identifiers, URLs, or chat IDs.
 
@@ -388,14 +389,17 @@ Existing shared Feishu credentials and the existing Bitable app token remain
 the credential boundary.  They are reused and not duplicated or replaced by
 Phase B.  Table IDs are required only by the config-aware builder, are
 `tbl`-prefixed, and are absent from representations and diagnostics.  Role
-views accept only an exact JSON object with the five frozen role keys and
-`vew`-prefixed supplied values.  Chat IDs are optional comma-separated values
-that are trimmed, de-duplicated only by rejection, and kept in first-seen
-order.  Presentation URLs are optional absolute `https` URLs without userinfo
-or the configured Bitable token.
+views accept an exact JSON object with the five frozen role keys and
+`vew`-prefixed supplied values, while YAML/direct structured mappings are
+accepted at the dedicated builder.  Duplicate keys are rejected at every
+supported public JSON entrypoint.  Chat IDs are optional comma-separated or
+structured sequence values that are trimmed, de-duplicated only by rejection,
+and kept in first-seen order.  Presentation URLs are optional absolute
+`https` URLs without userinfo or the configured Bitable token.
 Secrets, sensitive identifiers, and URLs are never printed in logs.  The
-operational default `100` is a project batch size; it is not claimed to be a
-Feishu API maximum.
+operational default `100` is a project batch size; an omitted or explicit
+`NULL` batch value uses that default.  It is not claimed to be a Feishu API
+maximum.
 
 ## 8. API-support matrix
 

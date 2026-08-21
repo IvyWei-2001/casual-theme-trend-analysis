@@ -145,8 +145,10 @@ IDs only for a future config-aware live/dry-run operation, preserves the
 frozen role-key and batch-size contracts, and reports the existing primary
 Text binding separately from 186 non-primary fields across the five tables.
 Public V2 validation is sanitized; table targets are pairwise distinct; role
-view values and presentation URLs are strictly validated; and malformed V2
-settings do not block unrelated `AppConfig` bootstrap.  `python -m src
+view values and presentation URLs are strictly validated; duplicate JSON keys
+are rejected at every supported public JSON entrypoint; and malformed V2
+settings do not block unrelated `AppConfig` bootstrap.  YAML/direct structured
+role-view and chat inputs remain raw until the dedicated builder.  `python -m src
 plan-feishu-v2 --plan-only` validates the Phase A registry and prints
 deterministic sanitized aggregates, per-table field counts, stale-policy and
 capability summaries, and exact dashboard/card statuses without configuration,

@@ -82,9 +82,10 @@ class _FeishuV2Model(BaseModel):
         **kwargs: Any,
     ) -> Any:
         try:
-            return super().model_validate_json(json_data, *args, **kwargs)
-        except ValidationError:
+            parsed = _load_json_with_unique_keys(json_data)
+        except (TypeError, ValueError):
             raise FeishuConfigurationError(_FEISHU_V2_CONFIGURATION_ERROR) from None
+        return cls.model_validate(parsed, *args, **kwargs)
 
     @classmethod
     def model_validate_strings(cls, obj: Any, *args: Any, **kwargs: Any) -> Any:
@@ -116,21 +117,29 @@ def _reject_duplicate_json_keys(pairs: list[tuple[object, object]]) -> dict[obje
     result: dict[object, object] = {}
     for key, value in pairs:
         if key in result:
-            raise ValueError("role-view JSON contains duplicate keys")
+            raise ValueError("configuration JSON contains duplicate keys")
         result[key] = value
     return result
+
+
+def _load_json_with_unique_keys(value: str | bytes | bytearray) -> object:
+    try:
+        return json.loads(value, object_pairs_hook=_reject_duplicate_json_keys)
+    except (TypeError, ValueError):
+        raise ValueError("configuration JSON is invalid") from None
 
 
 def _parse_role_view_json(value: object) -> dict[str, object]:
     if value is None:
         return {}
+    parsed: object
     if isinstance(value, Mapping):
         parsed = dict(value)
     elif isinstance(value, str) and not value.strip():
         return {}
     elif isinstance(value, str):
         try:
-            parsed = json.loads(value, object_pairs_hook=_reject_duplicate_json_keys)
+            parsed = _load_json_with_unique_keys(value)
         except (TypeError, ValueError, json.JSONDecodeError) as error:
             raise ValueError("role-view configuration must be one JSON object") from error
     else:
@@ -397,6 +406,8 @@ class FeishuV2DeliveryConfig(_FeishuV2Model):
     @field_validator("write_batch_size", mode="before")
     @classmethod
     def _validate_batch_size(cls, value: object) -> int:
+        if value is None:
+            return FEISHU_V2_WRITE_BATCH_SIZE_DEFAULT
         if isinstance(value, bool):
             raise ValueError("Feishu V2 write batch size must be an integer between 1 and 1000")
         if isinstance(value, str):

@@ -178,15 +178,17 @@ class AppConfig(BaseSettings):
     feishu_bitable_table_id: str | None = None
     feishu_bitable_view_id: str | None = None
     feishu_timeout_seconds: float = DEFAULT_FEISHU_TIMEOUT_SECONDS
-    feishu_v2_decision_table_id: str | None = Field(default=None, repr=False)
-    feishu_v2_monthly_history_table_id: str | None = Field(default=None, repr=False)
-    feishu_v2_subgenre_fit_table_id: str | None = Field(default=None, repr=False)
-    feishu_v2_representative_game_table_id: str | None = Field(default=None, repr=False)
-    feishu_v2_metric_data_quality_table_id: str | None = Field(default=None, repr=False)
-    feishu_v2_role_view_ids: str | None = Field(default=None, repr=False)
-    feishu_v2_presentation_url: str | None = Field(default=None, repr=False)
-    feishu_v2_chat_ids: str | None = Field(default=None, repr=False)
-    feishu_v2_write_batch_size: str | int | None = Field(
+    # Keep all V2 inputs raw at ordinary bootstrap; the dedicated builder owns
+    # their semantic validation and normalization.
+    feishu_v2_decision_table_id: Any = Field(default=None, repr=False)
+    feishu_v2_monthly_history_table_id: Any = Field(default=None, repr=False)
+    feishu_v2_subgenre_fit_table_id: Any = Field(default=None, repr=False)
+    feishu_v2_representative_game_table_id: Any = Field(default=None, repr=False)
+    feishu_v2_metric_data_quality_table_id: Any = Field(default=None, repr=False)
+    feishu_v2_role_view_ids: Any = Field(default=None, repr=False)
+    feishu_v2_presentation_url: Any = Field(default=None, repr=False)
+    feishu_v2_chat_ids: Any = Field(default=None, repr=False)
+    feishu_v2_write_batch_size: Any = Field(
         default=FEISHU_V2_WRITE_BATCH_SIZE_DEFAULT,
         repr=False,
     )
