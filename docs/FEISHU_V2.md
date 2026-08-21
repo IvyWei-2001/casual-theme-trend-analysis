@@ -2,11 +2,12 @@
 
 Contract version: `FEISHU004_V1`
 
-Status: Phase A contract freeze accepted and complete; Phase B adds only the
-typed runtime configuration boundary and a pure schema plan.  This document and
+Status: Phase A contract freeze accepted and complete; Phase B typed runtime
+configuration and pure schema planning are accepted and complete; Phase C1
+adds only a pure five-table business-record projection.  This document and
 `src/feishu/business_contract.py` are the authoritative delivery contract.
-The registry is immutable and deterministic; it does not build Feishu request
-payloads.
+The registry, schema plan, and projection are immutable and deterministic; no
+stage builds Feishu request payloads.
 
 ## 1. Product and safety boundary
 
@@ -471,6 +472,49 @@ unchanged.  The stable Phase B capability codes are `role_views`, `dashboards`,
 `interactive_cards`, `field_option_colors`, `multi_select_values`,
 `hyperlink_values`, `record_deletion`, and `stale_record_deletion`.
 AUTOMATION-001 remains paused.
+
+## FEISHU-004 Phase C1 pure business-record projection
+
+Phase B is accepted and complete.  Phase C1 adds the pure
+`FeishuV2ProjectionSources` typed source bundle and projects accepted stored
+typed rows into exactly the five canonical `FEISHU004_V1` business-record
+populations, in registry/schema-plan order.  It does not create fields, read
+or write Feishu records, build HTTP payloads, reconcile current records, load
+configuration, access environment/YAML/`.env`, access DuckDB or Parquet, make
+network requests, or instantiate a Feishu client.  Phase C2 remains the pure
+reconciliation stage; live delivery is still deferred and AUTOMATION-001
+remains paused.
+
+The managed-key contract is frozen at version `ctta:v2` with the exact shape
+`ctta:v2:<canonical_table_key>:<64-lowercase-hex-sha256>`.  The digest covers a
+compact UTF-8 JSON identity document containing `FEISHU004_V1`, the canonical
+table key, the applicable record type or `null`, the exact identity-field names
+in frozen order, and type-tagged normalized identity values.  JSON uses
+`ensure_ascii=False` and compact separators.  Identity strings and raw labels
+remain exact; `StrEnum` values use `.value`, dates use ISO `YYYY-MM-DD`,
+integers retain exact decimal values, booleans remain JSON booleans, and NULL
+identity values are rejected.  Input tuple order cannot change record order or
+keys; non-identity evidence cannot change keys.
+
+Projected fields use the Phase A logical types `text`, `number`, `date`,
+`date-time`, and `checkbox`.  None remains None, zero and false remain their
+observed values, dates become UTC-midnight epoch milliseconds, and aware
+date-times become exact-instant epoch milliseconds.  Tuple/list presentation
+fields use compact UTF-8 JSON-array text with accepted order preserved unless
+the registry requires child-identity ordering; unavailable evidence is NULL,
+not `[]`.  Monetization observability is a compact JSON object with the frozen
+stored-count key order and makes no observed monetization-type claim.
+
+Theme Monthly History is anchored by `ThemeMonthlyMetric`: every anchor row is
+preserved, optional market-structure, growth, model, legacy-score, and
+monetization rows are exact-identity left joins, and missing optional evidence
+remains NULL.  Monthly totals must exactly cover the anchor periods.  The
+metric/data-quality table emits exactly 32 metric-definition rows plus four
+quality rows per supplied `MonthlyMarketTotal`; quality coverage is NULL for a
+zero expected count and otherwise uses observed divided by expected with the
+frozen complete/partial/unavailable statuses.  The projection consumes the
+authoritative business registry and Phase B schema plan and does not reproduce
+the 191-field list.
 
 ## 10. FEISHU-004 Phase A acceptance-correction freeze
 

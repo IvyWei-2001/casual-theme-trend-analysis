@@ -1,7 +1,7 @@
 # Current System
 
 This document records the audited state of the repository as of
-FEISHU-004 Phase B.
+FEISHU-004 Phase C1.
 It distinguishes implemented and accepted technical behavior from the
 future V2 decision product. The descriptions below are based on the current
 merged implementation, not the original scaffold roadmap.
@@ -49,6 +49,8 @@ current MVP boundary:
   compatibility checks;
 - the FEISHU-004 Phase B typed V2 configuration boundary and pure deterministic
   five-table schema plan;
+- the FEISHU-004 Phase C1 pure deterministic projection into the five business
+  record populations, with registry-driven logical values and managed keys;
 - the credential-free `plan-feishu-v2 --plan-only` command;
 - read-only Feishu field and record inspection;
 - idempotent DuckDB-to-Feishu trend synchronization with update-before-create
@@ -207,10 +209,11 @@ files, and constructs no external client. `--skip-export` commits and
 verifies DuckDB rows but writes no decision Parquet. DuckDB is the source of
 truth. Development validation uses synthetic models, fake repositories,
 temporary DuckDB, and temporary Parquet only. DECISION-001 is marked completed
-and real-environment accepted at the recorded project boundary. FEISHU-004 and
-AUTOMATION-001 remain later delivery work.
+and real-environment accepted at the recorded project boundary. FEISHU-004
+live record delivery remains later work; Phase C2 is the pure reconciliation
+stage, and AUTOMATION-001 remains paused.
 
-## FEISHU-004 Phase A accepted; Phase B local planning status
+## FEISHU-004 Phase A and Phase B accepted; Phase C1 local projection status
 
 FEISHU-004 Phase A is accepted and complete.  It freezes contract version
 `FEISHU004_V1` in
@@ -250,6 +253,20 @@ interactive cards, record or stale-record deletion, and automation remain
 unimplemented.  The no-flag command fails with a sanitized not-implemented
 message.  AUTOMATION-001 remains paused.
 
+Phase C1 is a pure local boundary over accepted typed source rows.  It projects
+the five canonical table populations in Phase A order, consumes the Phase A
+registry and Phase B schema plan rather than duplicating the 191-field list,
+and uses the frozen `ctta:v2:<canonical_table_key>:<64-lowercase-hex-sha256>`
+managed-key contract.  Identity hashing uses compact UTF-8 JSON with exact
+ordered identity fields and type-tagged normalized values.  Tuple/list text is
+compact JSON-array text; Theme Monthly History preserves every
+`ThemeMonthlyMetric` anchor and left-joins optional evidence by exact identity;
+the metric/data-quality table emits 32 metric-definition rows and four quality
+rows per monthly total.  Phase C1 has no configuration, environment/YAML/`.env`,
+network, live Feishu, Feishu record/payload, reconciliation, DuckDB, or Parquet
+access.  Phase C2 remains the pure reconciliation stage, and AUTOMATION-001
+remains paused.
+
 ## Confirmed metric terminology
 
 The project owner confirmed on 2026-08-12 that `units_absolute` means
@@ -267,8 +284,9 @@ backtesting.
 
 The following V2 capabilities are not yet implemented as live operations:
 
-- FEISHU-004 live Feishu projection, table synchronization, role views, and
-  dashboards (the Phase A contract is accepted; setup remains manual/deferred);
+- FEISHU-004 live Feishu record projection, reconciliation, table
+  synchronization, role views, and dashboards (the Phase A contract and Phase
+  C1 local projection are accepted; live setup remains manual/deferred);
 - the monthly notification-card implementation;
 - automation.
 

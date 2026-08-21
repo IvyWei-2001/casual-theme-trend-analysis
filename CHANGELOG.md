@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Added FEISHU-004 Phase C1 pure five-table business-record projection from an
+  immutable typed source bundle.  The projection is registry/schema-plan driven,
+  preserves NULL/zero/false semantics, emits deterministic `ctta:v2` managed
+  keys and compact JSON text, preserves the Theme Monthly History anchor, and
+  emits 32 metric-definition rows plus four quality rows per monthly total.
+  Phase C1 performs no configuration, environment/YAML/`.env`, network, live
+  Feishu record or payload, reconciliation, DuckDB, or Parquet operation;
+  Phase C2 remains the pure reconciliation stage and AUTOMATION-001 remains
+  paused.
 - Added FEISHU-004 Phase A contract version `FEISHU004_V1`: five canonical
   presentation tables, four manual/deferred dashboard contracts, five role
   views, one reference-only monthly notification-card contract, future

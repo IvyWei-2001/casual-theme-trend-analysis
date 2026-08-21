@@ -129,7 +129,7 @@ decision Parquet. Business-facing metric wording for this issue is
 field. DECISION-001 is now marked completed and real-environment accepted at
 the recorded project boundary.
 
-### 8. FEISHU-004 - business tables, role views, and dashboards (completed Phase A; current Phase B)
+### 8. FEISHU-004 - business tables, role views, and dashboards (completed Phase A/B; current Phase C1)
 
 Phase A is accepted and complete: it freezes the `FEISHU004_V1` business-
 delivery contract in
@@ -157,6 +157,16 @@ covers each Phase A reference-observed or manual/deferred matrix entry exactly
 once, and each plan table carries the exact Phase A identity-spec tuple.  The
 logical `technical_key` is never a non-primary create field, and live field
 name/ID discovery remains a later field-list preflight.
+
+Phase C1 adds a pure immutable projection from accepted typed source tuples into
+the five canonical business-record populations.  It uses the Phase A registry
+and Phase B schema plan, the exact `ctta:v2:<canonical_table_key>:<64-lowercase-
+hex-sha256>` managed-key contract, compact JSON identity/list serialization,
+Theme Monthly History anchor-preserving exact left joins, 32 metric-definition
+rows, and four quality rows per supplied monthly total.  It has no
+configuration, environment/YAML/`.env`, network, live Feishu record or payload,
+reconciliation, DuckDB, or Parquet access.  Phase C2 remains the pure
+reconciliation stage.
 
 Live V2 authentication, synchronization, messaging, role-view or dashboard
 creation, option colors, interactive cards, record deletion, stale-record
