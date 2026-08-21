@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Added FEISHU-004 Phase D1 read-only stored-evidence loading and five-table
+  projection workflow.  The explicit scope/month request reuses completed
+  natural-month validation, supports a deterministic access-free plan-only
+  path, and loads only the eight history and five exact decision typed source
+  families through `DuckDBRepository` read-only readers.  It validates scope,
+  cadence, range, duplicate identities, matching history anchors, and exact
+  decision-month children before constructing one C1 source bundle and calling
+  the existing pure C1 builder and validator.  Results expose sanitized
+  source/table counts and verification state only.  D1 performs no
+  configuration, Feishu/network, metadata, recalculation, payload,
+  reconciliation, DuckDB/Parquet/schema/file write, or live record operation;
+  the next step is explicitly authorized live Feishu field/record preflight,
+  and AUTOMATION-001 remains paused.
 - Added FEISHU-004 Phase C2 pure five-table existing-record normalization and
   reconciliation planning.  Immutable snapshots classify blank and nonblank
   unmanaged rows separately from exact current-table `ctta:v2` managed rows,

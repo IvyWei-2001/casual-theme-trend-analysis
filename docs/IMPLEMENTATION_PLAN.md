@@ -129,7 +129,7 @@ decision Parquet. Business-facing metric wording for this issue is
 field. DECISION-001 is now marked completed and real-environment accepted at
 the recorded project boundary.
 
-### 8. FEISHU-004 - business tables, role views, and dashboards (completed Phase A/B; current Phase C2)
+### 8. FEISHU-004 - business tables, role views, and dashboards (completed Phase A/B/C1/C2; current Phase D1)
 
 Phase A is accepted and complete: it freezes the `FEISHU004_V1` business-
 delivery contract in
@@ -182,6 +182,32 @@ Phase C2 performs no payload serialization, network, configuration,
 environment, live record read/write, field creation, DuckDB, Parquet, view,
 dashboard, card, deletion, or automation operation.  The next phase remains
 live field/record preflight followed by explicitly authorized synchronization.
+Phase C2 is accepted and complete.
+
+Phase D1 adds a read-only stored-evidence loading workflow for the exact
+five-table C1 projection.  It validates an explicit scope, inclusive complete
+history range, and completed in-range decision month using the existing month
+helpers.  Plan-only validates and reports `FEISHU004_V1`, `ctta:v2`, the
+history/decision boundaries, five canonical table keys, and disabled
+configuration/credentials/database/network/file-write state without loading
+configuration, checking a path, constructing a repository, or accessing
+Feishu.
+
+Non-plan D1 requires an existing schema-v9 DuckDB file and uses
+`DuckDBRepository.open_read_only()`, read-only schema verification, and only
+the thirteen accepted typed readers.  The eight history populations are
+MonthlyMarketTotal, ThemeMonthlyMetric, ThemeMarketStructureMetric,
+ThemeGrowthSourceMetric, ThemeModelSummary, ThemeTrendScore,
+ThemeMonetizationObservabilityMetric, and ThemeRepresentativeGame.  The five
+decision populations are ThemeDecisionSummary, ThemeLaunchWindowAssessment,
+ThemeDecisionRisk, ThemeCategoryFitAssessment, and ThemeMigrationHypothesis.
+Raw snapshots, ThemeDimensionMonthlyMetric, metadata enrichment, decision
+expansion, recalculation, payloads, reconciliation plans, Feishu calls, and
+all database/Parquet/schema/file writes are excluded.  D1 validates typed
+identity/range/scope/cadence and anchor relationships, constructs one C1
+source bundle, and calls only the existing C1 builder and validator.  The
+next step is explicitly authorized live Feishu field/record read-only
+preflight; synchronization and AUTOMATION-001 remain paused.
 
 Live V2 authentication, synchronization, messaging, role-view or dashboard
 creation, option colors, interactive cards, record deletion, stale-record

@@ -558,6 +558,50 @@ Parquet access, deletion, view/dashboard/card setup, or automation.  The next
 phase remains live field/record preflight followed by explicitly authorized
 synchronization; AUTOMATION-001 remains paused.
 
+## FEISHU-004 Phase D1 read-only stored-evidence projection
+
+Phase C2 is accepted and complete.  Phase D1 adds the typed
+`FeishuV2StoredProjectionRequest` boundary and a read-only stored-evidence
+workflow for the five canonical business tables.  The request requires an
+explicit non-empty analytical scope, inclusive completed natural-month history
+boundaries, an in-range completed decision month, and a database path only for
+non-plan execution.  Existing month/range validation helpers remain the
+authoritative calendar boundary.
+
+Plan-only execution is deterministic and access-free: it validates the
+request, reports contract version `FEISHU004_V1`, managed-key version
+`ctta:v2`, configured-scope state, history range/count, decision month, and
+the five canonical table keys, and reports configuration, credentials,
+database, network, and file writes as unused.  It does not load `AppConfig`,
+environment/YAML/`.env`, check a database path, construct a repository, or
+access Feishu.
+
+Read-only execution requires an existing schema-v9 DuckDB file, opens it only
+through `DuckDBRepository.open_read_only()`, verifies the schema without
+initialization or migration, and reads only the thirteen accepted typed
+families.  History loading accepts MonthlyMarketTotal,
+ThemeMonthlyMetric, ThemeMarketStructureMetric, ThemeGrowthSourceMetric,
+ThemeModelSummary, ThemeTrendScore,
+ThemeMonetizationObservabilityMetric, and ThemeRepresentativeGame rows across
+the requested range.  Decision loading accepts ThemeDecisionSummary,
+ThemeLaunchWindowAssessment, ThemeDecisionRisk, ThemeCategoryFitAssessment,
+and ThemeMigrationHypothesis rows for the exact decision month.  Raw
+snapshots, ThemeDimensionMonthlyMetric, metadata, future expansion, and
+recalculation are excluded.  Scope, monthly cadence, natural-month range,
+duplicate typed identities, anchor-period matching, and decision-child
+boundaries are validated before C1 projection.
+
+The workflow constructs one `FeishuV2ProjectionSources` bundle and delegates
+all five-table projection and validation to Phase C1.  It preserves typed
+NULL/zero/false values, optional C1 left joins, and all in-range
+representative evidence.  D1 writes no DuckDB, schema, Parquet, file,
+payload, reconciliation, Feishu field, or Feishu record state.  Result
+representations expose only versions, month counts, source-family counts,
+five projected-table counts, total records, schema/verification state, and
+read-only state.  The next live step is an explicitly authorized read-only
+Feishu field/record preflight; no payload or synchronization operation is
+included, and AUTOMATION-001 remains paused.
+
 ## 10. FEISHU-004 Phase A acceptance-correction freeze
 
 The acceptance-correction contract version is `FEISHU004_V1`.  The only

@@ -1,7 +1,7 @@
 # Current System
 
 This document records the audited state of the repository as of
-FEISHU-004 Phase C2.
+FEISHU-004 Phase D1.
 It distinguishes implemented and accepted technical behavior from the
 future V2 decision product. The descriptions below are based on the current
 merged implementation, not the original scaffold roadmap.
@@ -213,7 +213,7 @@ and real-environment accepted at the recorded project boundary. FEISHU-004
 live record delivery remains later work; Phase C2 is the pure reconciliation
 stage, and AUTOMATION-001 remains paused.
 
-## FEISHU-004 Phase A and Phase B accepted; Phase C1/C2 local status
+## FEISHU-004 Phase A/B accepted; Phase C1/C2 complete; Phase D1 local status
 
 FEISHU-004 Phase A is accepted and complete.  It freezes contract version
 `FEISHU004_V1` in
@@ -278,8 +278,31 @@ Phase C2 accepts snapshots in any response order but emits canonical table and
 desired-action order.  It performs no configuration, environment/YAML/`.env`,
 network, live Feishu record read, payload serialization, write, field creation,
 DuckDB, Parquet, deletion, view, dashboard, card, or automation operation.
-The next phase remains live field/record preflight and explicitly authorized
-synchronization; AUTOMATION-001 remains paused.
+Phase C2 is accepted and complete.
+
+Phase D1 adds read-only stored-evidence loading for the five-table projection.
+It validates explicit scope and completed natural-month boundaries with the
+existing month helpers, does not load configuration, and has a deterministic
+plan-only path with no repository or file access.  Non-plan execution requires
+an existing schema-v9 DuckDB file, opens it strictly read-only, verifies the
+schema without migration, and uses only the thirteen typed repository readers:
+the eight history families are MonthlyMarketTotal, ThemeMonthlyMetric,
+ThemeMarketStructureMetric, ThemeGrowthSourceMetric, ThemeModelSummary,
+ThemeTrendScore, ThemeMonetizationObservabilityMetric, and
+ThemeRepresentativeGame; the five decision families are ThemeDecisionSummary,
+ThemeLaunchWindowAssessment, ThemeDecisionRisk, ThemeCategoryFitAssessment,
+and ThemeMigrationHypothesis.  It rejects mixed scope/cadence, out-of-range
+or duplicate identities, mismatched history anchors, and decision children
+outside the exact decision month.  Optional evidence remains optional under
+the C1 left-join contract.
+
+D1 constructs one typed C1 source bundle and calls the existing pure C1
+projection and validator.  It performs no recalculation, metadata enrichment,
+raw snapshot read, ThemeDimensionMonthlyMetric read, Feishu configuration or
+network access, Feishu field/record operation, payload or reconciliation
+planning, DuckDB/Parquet/schema/file write, deletion, view, dashboard, card,
+or automation operation.  The next phase remains an explicitly authorized
+read-only live Feishu field/record preflight; AUTOMATION-001 remains paused.
 
 ## Confirmed metric terminology
 
