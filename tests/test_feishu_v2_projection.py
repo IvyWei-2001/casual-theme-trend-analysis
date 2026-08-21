@@ -36,19 +36,28 @@ from src.analysis.opportunity_models import (
     ThemeRepresentativeGame,
 )
 from src.feishu.business_contract import (
+    CATEGORY_FIT_RECORD_IDENTITY_FIELDS,
+    DATA_QUALITY_STATUS_IDENTITY_FIELDS,
     FEISHU_DATA_QUALITY_CODES,
     FEISHU_DATA_QUALITY_STATUS_SPECS,
     FEISHU_METRIC_DEFINITION_SPECS,
+    METRIC_DEFINITION_IDENTITY_FIELDS,
+    MIGRATION_HYPOTHESIS_RECORD_IDENTITY_FIELDS,
     build_feishu_business_delivery_contract,
 )
 from src.feishu.business_projection import (
     FEISHU_V2_MANAGED_KEY_PATTERN,
     FEISHU_V2_MANAGED_KEY_VERSION,
+    FeishuV2BusinessProjection,
+    FeishuV2ProjectedRecord,
     FeishuV2ProjectionSources,
+    FeishuV2TableProjection,
     build_feishu_v2_business_projection,
     canonical_feishu_v2_identity_document,
     feishu_v2_managed_key_for_identity,
     normalize_feishu_v2_logical_value,
+    serialize_feishu_v2_tuple_text,
+    validate_feishu_v2_business_projection,
 )
 from src.feishu.business_schema import build_feishu_v2_schema_plan
 from src.feishu.errors import FeishuSourceValidationError
@@ -402,8 +411,54 @@ def _sources(**changes: object) -> FeishuV2ProjectionSources:
     return FeishuV2ProjectionSources(**values)
 
 
-def _table(projection: object, key: str) -> object:
-    return next(item for item in projection.tables if item.table_key == key)  # type: ignore[attr-defined]
+def _two_month_sources() -> FeishuV2ProjectionSources:
+    later_start = date(2026, 8, 1)
+    later_end = date(2026, 8, 31)
+    later_risk = replace(_risk(), period_start=later_start, period_end=later_end)
+    return _sources(
+        monthly_market_totals=(
+            _monthly_total(),
+            _monthly_total(period_start=later_start, period_end=later_end),
+        ),
+        theme_monthly_metrics=(
+            _theme_metric(),
+            _theme_metric(period_start=later_start, period_end=later_end),
+        ),
+        theme_decision_summaries=(
+            _summary(),
+            _summary(period_start=later_start, period_end=later_end),
+        ),
+        theme_launch_window_assessments=(
+            *_launches(),
+            *_launches(period_start=later_start, period_end=later_end),
+        ),
+        theme_decision_risks=(_risk(), later_risk),
+    )
+
+
+def _table(projection: FeishuV2BusinessProjection, key: str) -> FeishuV2TableProjection:
+    return next(item for item in projection.tables if item.table_key == key)
+
+
+def _replace_table_records(
+    projection: FeishuV2BusinessProjection,
+    key: str,
+    records: tuple[FeishuV2ProjectedRecord, ...],
+) -> FeishuV2BusinessProjection:
+    return replace(
+        projection,
+        tables=tuple(
+            replace(table, records=records) if table.table_key == key else table
+            for table in projection.tables
+        ),
+    )
+
+
+def _replace_record_fields(
+    record: FeishuV2ProjectedRecord,
+    **changes: object,
+) -> FeishuV2ProjectedRecord:
+    return replace(record, fields={**record.fields, **changes})
 
 
 def _epoch_date(value: date) -> int:
@@ -775,3 +830,276 @@ def test_metric_definition_and_quality_row_contracts() -> None:
         if record.record_type == "data_quality_status"
     )
     assert len(FEISHU_DATA_QUALITY_STATUS_SPECS) == 4
+
+
+def _projection_with_duplicate_record(
+    projection: FeishuV2BusinessProjection,
+    table_key: str,
+) -> FeishuV2BusinessProjection:
+    records = _table(projection, table_key).records
+    return _replace_table_records(projection, table_key, (*records, records[0]))
+
+
+def test_validator_rejects_duplicate_projected_record_value() -> None:
+    projection = build_feishu_v2_business_projection(_sources())
+    with pytest.raises(FeishuSourceValidationError):
+        validate_feishu_v2_business_projection(
+            _projection_with_duplicate_record(projection, "theme_monthly_history")
+        )
+
+
+def test_validator_rejects_duplicate_source_identity_and_managed_key() -> None:
+    projection = build_feishu_v2_business_projection(_sources())
+    duplicate = _projection_with_duplicate_record(projection, "theme_monthly_history")
+    with pytest.raises(FeishuSourceValidationError):
+        validate_feishu_v2_business_projection(duplicate)
+    with pytest.raises(FeishuSourceValidationError):
+        validate_feishu_v2_business_projection(duplicate)
+
+
+@pytest.mark.parametrize(
+    "table_key",
+    ("theme_subgenre_fit", "metric_definitions_data_quality"),
+)
+def test_validator_rejects_duplicate_records_in_each_dual_type_table(table_key: str) -> None:
+    projection = build_feishu_v2_business_projection(_sources())
+    with pytest.raises(FeishuSourceValidationError):
+        validate_feishu_v2_business_projection(
+            _projection_with_duplicate_record(projection, table_key)
+        )
+
+
+@pytest.mark.parametrize(
+    "table_key",
+    ("metric_definitions_data_quality", "theme_subgenre_fit"),
+)
+def test_validator_rejects_reversed_record_order(table_key: str) -> None:
+    projection = build_feishu_v2_business_projection(_sources())
+    records = _table(projection, table_key).records
+    with pytest.raises(FeishuSourceValidationError):
+        validate_feishu_v2_business_projection(
+            _replace_table_records(projection, table_key, tuple(reversed(records)))
+        )
+
+
+@pytest.mark.parametrize("table_key", ("theme_decision_overview", "theme_monthly_history"))
+def test_validator_rejects_shuffled_multi_month_record_order(table_key: str) -> None:
+    projection = build_feishu_v2_business_projection(_two_month_sources())
+    records = _table(projection, table_key).records
+    assert len(records) == 2
+    with pytest.raises(FeishuSourceValidationError):
+        validate_feishu_v2_business_projection(
+            _replace_table_records(projection, table_key, tuple(reversed(records)))
+        )
+
+
+def test_managed_key_rejects_unknown_or_cross_table_identity_specs() -> None:
+    identity = (SCOPE, "monthly", START, END, THEME)
+    invalid_calls = (
+        (
+            "theme_subgenre_fit",
+            "category_fit",
+            MIGRATION_HYPOTHESIS_RECORD_IDENTITY_FIELDS,
+            ("migration_hypothesis", *identity, "source", "target"),
+        ),
+        (
+            "theme_subgenre_fit",
+            "migration_hypothesis",
+            CATEGORY_FIT_RECORD_IDENTITY_FIELDS,
+            ("category_fit", *identity, "source"),
+        ),
+        (
+            "metric_definitions_data_quality",
+            "metric_definition",
+            DATA_QUALITY_STATUS_IDENTITY_FIELDS,
+            ("data_quality_status", SCOPE, "monthly", START, "metadata_coverage"),
+        ),
+        (
+            "theme_decision_overview",
+            None,
+            METRIC_DEFINITION_IDENTITY_FIELDS,
+            ("metric_definition", "recommendation", "FEISHU004_V1"),
+        ),
+        (
+            "unknown_table",
+            None,
+            ("scope_name", "cadence", "period_start", "period_end", "game_theme"),
+            identity,
+        ),
+        (
+            "theme_subgenre_fit",
+            "unknown",
+            CATEGORY_FIT_RECORD_IDENTITY_FIELDS,
+            ("unknown", *identity, "source"),
+        ),
+        (
+            "theme_subgenre_fit",
+            "category_fit",
+            CATEGORY_FIT_RECORD_IDENTITY_FIELDS,
+            ("migration_hypothesis", *identity, "source"),
+        ),
+    )
+    for table_key, record_type, identity_fields, identity_values in invalid_calls:
+        with pytest.raises(FeishuSourceValidationError):
+            feishu_v2_managed_key_for_identity(
+                table_key,
+                record_type,
+                identity_fields,
+                identity_values,
+            )
+
+
+@pytest.mark.parametrize(
+    ("table_key", "record_type", "field_name", "value"),
+    (
+        ("theme_decision_overview", None, "game_theme", "Other Theme"),
+        ("theme_decision_overview", None, "period_start", _epoch_date(date(2026, 6, 1))),
+        ("representative_game_evidence", None, "evidence_type", "revenue_leader"),
+        ("representative_game_evidence", None, "evidence_rank", 2),
+        ("theme_subgenre_fit", "category_fit", "game_subgenre", "other"),
+        (
+            "theme_subgenre_fit",
+            "migration_hypothesis",
+            "validated_source_game_subgenre",
+            "other source",
+        ),
+        ("metric_definitions_data_quality", "metric_definition", "metric_code", "confidence"),
+        (
+            "metric_definitions_data_quality",
+            "data_quality_status",
+            "quality_code",
+            "metadata_coverage",
+        ),
+    ),
+)
+def test_validator_requires_identity_values_to_match_projected_fields(
+    table_key: str,
+    record_type: str | None,
+    field_name: str,
+    value: object,
+) -> None:
+    projection = build_feishu_v2_business_projection(_sources())
+    record = next(
+        item
+        for item in _table(projection, table_key).records
+        if item.record_type == record_type and field_name in item.fields
+    )
+    mutated = _replace_record_fields(record, **{field_name: value})
+    records = tuple(
+        mutated if item is record else item
+        for item in _table(projection, table_key).records
+    )
+    with pytest.raises(FeishuSourceValidationError):
+        validate_feishu_v2_business_projection(
+            _replace_table_records(projection, table_key, records)
+        )
+
+
+@pytest.mark.parametrize(
+    ("table_key", "record_type", "field_name"),
+    (
+        ("theme_decision_overview", None, "scope_name"),
+        ("theme_decision_overview", None, "recommendation"),
+        ("theme_decision_overview", None, "confidence"),
+        ("theme_subgenre_fit", "category_fit", "record_type"),
+        ("representative_game_evidence", None, "evidence_type"),
+        ("representative_game_evidence", None, "evidence_rank"),
+    ),
+)
+def test_validator_rejects_null_for_non_nullable_projected_fields(
+    table_key: str,
+    record_type: str | None,
+    field_name: str,
+) -> None:
+    projection = build_feishu_v2_business_projection(_sources())
+    record = next(
+        item
+        for item in _table(projection, table_key).records
+        if item.record_type == record_type and field_name in item.fields
+    )
+    mutated = _replace_record_fields(record, **{field_name: None})
+    records = tuple(
+        mutated if item is record else item
+        for item in _table(projection, table_key).records
+    )
+    with pytest.raises(FeishuSourceValidationError):
+        validate_feishu_v2_business_projection(
+            _replace_table_records(projection, table_key, records)
+        )
+
+
+def test_tuple_serializer_accepts_only_ordered_text_tuples_and_lists() -> None:
+    assert serialize_feishu_v2_tuple_text(()) == "[]"
+    assert serialize_feishu_v2_tuple_text([]) == "[]"
+    assert serialize_feishu_v2_tuple_text(("a", "b")) == '["a","b"]'
+    assert serialize_feishu_v2_tuple_text(["a", "题材"]) == '["a","题材"]'
+    assert serialize_feishu_v2_tuple_text((DecisionConfidence.HIGH,)) == '["high"]'
+    invalid_values = (
+        "text",
+        b"text",
+        {"value": "text"},
+        (value for value in ("text",)),
+        (1,),
+        (True,),
+    )
+    for value in invalid_values:
+        with pytest.raises(FeishuSourceValidationError):
+            serialize_feishu_v2_tuple_text(value)  # type: ignore[arg-type]
+
+
+def test_projection_models_reject_malformed_direct_construction() -> None:
+    identity_fields = ("scope_name", "cadence", "period_start", "period_end", "game_theme")
+    identity_values = (SCOPE, "monthly", START, END, THEME)
+    managed_key = feishu_v2_managed_key_for_identity(
+        "theme_decision_overview", None, identity_fields, identity_values
+    )
+    with pytest.raises(FeishuSourceValidationError):
+        FeishuV2ProjectedRecord(
+            table_key="theme_decision_overview",
+            record_type=None,
+            source_identity=None,  # type: ignore[arg-type]
+            managed_key=managed_key,
+            fields={},
+        )
+    with pytest.raises(FeishuSourceValidationError):
+        FeishuV2ProjectedRecord(
+            table_key="theme_decision_overview",
+            record_type=None,
+            source_identity=identity_values,
+            managed_key=managed_key,
+            fields=[],  # type: ignore[arg-type]
+        )
+    with pytest.raises(FeishuSourceValidationError):
+        FeishuV2TableProjection(
+            table_key="",
+            table_name="Theme Decision Overview",
+            records=(),
+            logical_field_count=0,
+            non_primary_field_count=0,
+        )
+    with pytest.raises(FeishuSourceValidationError):
+        FeishuV2TableProjection(
+            table_key="theme_decision_overview",
+            table_name="",
+            records=(),
+            logical_field_count=0,
+            non_primary_field_count=0,
+        )
+    with pytest.raises(FeishuSourceValidationError):
+        FeishuV2TableProjection(
+            table_key="theme_decision_overview",
+            table_name="Theme Decision Overview",
+            records=None,  # type: ignore[arg-type]
+            logical_field_count=0,
+            non_primary_field_count=0,
+        )
+    with pytest.raises(FeishuSourceValidationError):
+        FeishuV2TableProjection(
+            table_key="theme_decision_overview",
+            table_name="Theme Decision Overview",
+            records=(),
+            logical_field_count=True,  # type: ignore[arg-type]
+            non_primary_field_count=0,
+        )
+    with pytest.raises(FeishuSourceValidationError):
+        FeishuV2BusinessProjection(tables=(object(),) * 5)  # type: ignore[arg-type]

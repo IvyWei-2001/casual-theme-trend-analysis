@@ -240,17 +240,23 @@ class FeishuV2ProjectedRecord:
     def __post_init__(self) -> None:
         if not isinstance(self.table_key, str) or not self.table_key:
             raise FeishuSourceValidationError("projected record table key is invalid")
-        if self.record_type is not None and not isinstance(self.record_type, str):
+        if self.record_type is not None and (
+            not isinstance(self.record_type, str) or not self.record_type
+        ):
             raise FeishuSourceValidationError("projected record type is invalid")
         if not isinstance(self.source_identity, tuple):
-            object.__setattr__(self, "source_identity", tuple(self.source_identity))
+            raise FeishuSourceValidationError("projected record identity must be a tuple")
         if not isinstance(self.managed_key, str) or FEISHU_V2_MANAGED_KEY_PATTERN.fullmatch(
             self.managed_key
         ) is None:
             raise FeishuSourceValidationError("projected record managed key is invalid")
         if not isinstance(self.fields, Mapping):
             raise FeishuSourceValidationError("projected record fields are invalid")
-        object.__setattr__(self, "fields", MappingProxyType(dict(self.fields)))
+        try:
+            field_mapping = dict(self.fields)
+        except Exception:
+            raise FeishuSourceValidationError("projected record fields are invalid") from None
+        object.__setattr__(self, "fields", MappingProxyType(field_mapping))
 
     def __repr__(self) -> str:
         return (
@@ -272,11 +278,18 @@ class FeishuV2TableProjection:
     non_primary_field_count: int
 
     def __post_init__(self) -> None:
+        if not isinstance(self.table_key, str) or not self.table_key.strip():
+            raise FeishuSourceValidationError("table projection table key is invalid")
+        if not isinstance(self.table_name, str) or not self.table_name.strip():
+            raise FeishuSourceValidationError("table projection table name is invalid")
         if not isinstance(self.records, tuple):
-            object.__setattr__(self, "records", tuple(self.records))
+            raise FeishuSourceValidationError("table projection records must be a tuple")
         if any(not isinstance(record, FeishuV2ProjectedRecord) for record in self.records):
             raise FeishuSourceValidationError("table projection contains an invalid record")
-        if self.logical_field_count <= 0 or self.non_primary_field_count < 0:
+        if any(
+            isinstance(count, bool) or not isinstance(count, int) or count < 0
+            for count in (self.logical_field_count, self.non_primary_field_count)
+        ):
             raise FeishuSourceValidationError("table projection field counts are invalid")
 
     @property
@@ -320,11 +333,13 @@ class FeishuV2BusinessProjection:
 
     def __post_init__(self) -> None:
         if not isinstance(self.tables, tuple):
-            object.__setattr__(self, "tables", tuple(self.tables))
+            raise FeishuSourceValidationError("business projection tables must be a tuple")
         if len(self.tables) != len(CANONICAL_BUSINESS_TABLES):
             raise FeishuSourceValidationError(
                 "business projection must contain exactly five table projections"
             )
+        if any(not isinstance(table, FeishuV2TableProjection) for table in self.tables):
+            raise FeishuSourceValidationError("business projection contains an invalid table")
 
     @property
     def table_projections(self) -> tuple[FeishuV2TableProjection, ...]:
@@ -387,9 +402,13 @@ def _json_text(value: object) -> str:
         ) from None
 
 
-def serialize_feishu_v2_tuple_text(values: Iterable[object]) -> str:
-    """Serialize a stored tuple as the exact compact JSON-array text contract."""
+def serialize_feishu_v2_tuple_text(values: tuple[object, ...] | list[object]) -> str:
+    """Serialize one accepted tuple/list as compact JSON-array text."""
 
+    if not isinstance(values, (tuple, list)):
+        raise FeishuSourceValidationError(
+            "projection tuple text requires a tuple or list"
+        )
     normalized: list[str] = []
     for value in values:
         if isinstance(value, StrEnum):
@@ -511,6 +530,27 @@ def canonical_feishu_v2_identity_document(
     return _json_text(document)
 
 
+def _managed_key_identity_spec(
+    canonical_table_key: str,
+    record_type: str | None,
+) -> FeishuRecordIdentitySpec:
+    """Resolve one frozen registry identity for managed-key construction."""
+
+    canonical_table_keys = {table_key for table_key, _table_name in CANONICAL_BUSINESS_TABLES}
+    if not isinstance(canonical_table_key, str) or canonical_table_key not in canonical_table_keys:
+        raise FeishuSourceValidationError("managed-key table key is not canonical")
+    if record_type is not None and not isinstance(record_type, str):
+        raise FeishuSourceValidationError("managed-key record type is invalid")
+    contract = build_feishu_business_delivery_contract()
+    table = next((item for item in contract.tables if item.key == canonical_table_key), None)
+    if table is None:
+        raise FeishuSourceValidationError("managed-key table key is not registered")
+    matches = tuple(spec for spec in table.identity_specs if spec.record_type == record_type)
+    if len(matches) != 1:
+        raise FeishuSourceValidationError("managed-key record type is not frozen")
+    return matches[0]
+
+
 def feishu_v2_managed_key_for_identity(
     canonical_table_key: str,
     record_type: str | None,
@@ -519,6 +559,17 @@ def feishu_v2_managed_key_for_identity(
 ) -> str:
     """Build and validate one deterministic FEISHU-004 ``ctta:v2`` key."""
 
+    identity_spec = _managed_key_identity_spec(canonical_table_key, record_type)
+    if not isinstance(identity_fields, tuple) or identity_fields != identity_spec.identity_fields:
+        raise FeishuSourceValidationError("managed-key identity fields are not frozen")
+    if not isinstance(identity_values, tuple):
+        raise FeishuSourceValidationError("managed-key identity values must be a tuple")
+    if len(identity_values) != len(identity_spec.identity_fields):
+        raise FeishuSourceValidationError("managed-key identity shape is invalid")
+    if "record_type" in identity_spec.identity_fields:
+        record_type_index = identity_spec.identity_fields.index("record_type")
+        if identity_values[record_type_index] != record_type:
+            raise FeishuSourceValidationError("managed-key record type identity is inconsistent")
     identity_document = canonical_feishu_v2_identity_document(
         canonical_table_key,
         record_type,
@@ -705,21 +756,26 @@ def _derive_field_value(
     if code in {"risk_code_tuple_serialization", "risk_severity_tuple_serialization"}:
         source_field = source_spec.source_fields[0]
         return serialize_feishu_v2_tuple_text(
-            getattr(risk, source_field)
-            for risk in sorted(risk_rows, key=lambda item: _identity_sort_key(
-                "theme_decision_overview",
-                None,
-                (
-                    "scope_name",
-                    "cadence",
-                    "period_start",
-                    "period_end",
-                    "game_theme",
-                    "risk_code",
-                    "source_metric_name",
-                ),
-                item.identity,
-            ))
+            tuple(
+                getattr(risk, source_field)
+                for risk in sorted(
+                    risk_rows,
+                    key=lambda item: _identity_sort_key(
+                        "theme_decision_overview",
+                        None,
+                        (
+                            "scope_name",
+                            "cadence",
+                            "period_start",
+                            "period_end",
+                            "game_theme",
+                            "risk_code",
+                            "source_metric_name",
+                        ),
+                        item.identity,
+                    ),
+                )
+            )
         )
     if code == "highest_risk_severity_from_child_risks":
         if not risk_rows:
@@ -1421,15 +1477,30 @@ def _validate_projected_record(
             "projected record field count differs from the schema plan"
         )
     field_by_name = {field.name: field for field in table.fields}
+    identity_values_by_field = dict(
+        zip(identity_spec.identity_fields, record.source_identity, strict=True)
+    )
     for field_name, value in record.fields.items():
         field = field_by_name[field_name]
+        inapplicable = bool(
+            field.record_types and record.record_type not in field.record_types
+        )
+        if inapplicable:
+            if value is not None:
+                raise FeishuSourceValidationError("inapplicable record-type field is not NULL")
+            continue
         _validate_normalized_logical_value(value, field.logical_type)
-        if (
-            field.record_types
-            and record.record_type not in field.record_types
-            and value is not None
-        ):
-            raise FeishuSourceValidationError("inapplicable record-type field is not NULL")
+        if value is None and not field.nullable:
+            raise FeishuSourceValidationError("non-nullable projected field is NULL")
+        if field_name in identity_values_by_field:
+            normalized_identity_value = normalize_feishu_v2_logical_value(
+                identity_values_by_field[field_name],
+                field.logical_type,
+            )
+            if normalized_identity_value != value:
+                raise FeishuSourceValidationError(
+                    "projected identity value differs from its field value"
+                )
 
 
 def validate_feishu_v2_business_projection(
@@ -1459,8 +1530,36 @@ def validate_feishu_v2_business_projection(
             raise FeishuSourceValidationError("business projection logical field count is invalid")
         if table_projection.non_primary_field_count != schema_table.non_primary_field_count:
             raise FeishuSourceValidationError("business projection non-primary count is invalid")
+        source_identities: list[tuple[object, ...]] = []
+        managed_keys: set[str] = set()
+        record_values: list[FeishuV2ProjectedRecord] = []
+        identity_documents: list[str] = []
         for record in table_projection.records:
             _validate_projected_record(record, table, schema_table)
+            if record.source_identity in source_identities:
+                raise FeishuSourceValidationError("business projection contains duplicate identity")
+            if record.managed_key in managed_keys:
+                raise FeishuSourceValidationError(
+                    "business projection contains duplicate managed key"
+                )
+            if any(record == previous for previous in record_values):
+                raise FeishuSourceValidationError("business projection contains duplicate record")
+            identity_document = canonical_feishu_v2_identity_document(
+                table.key,
+                record.record_type,
+                _identity_spec(table, record.record_type).identity_fields,
+                record.source_identity,
+            )
+            if identity_document in identity_documents:
+                raise FeishuSourceValidationError(
+                    "business projection contains duplicate canonical identity"
+                )
+            source_identities.append(record.source_identity)
+            managed_keys.add(record.managed_key)
+            record_values.append(record)
+            identity_documents.append(identity_document)
+        if tuple(identity_documents) != tuple(sorted(identity_documents)):
+            raise FeishuSourceValidationError("business projection record order is not canonical")
     return projection
 
 
