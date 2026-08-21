@@ -15,6 +15,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time
 from enum import StrEnum
+from functools import lru_cache
 from hashlib import sha256
 from math import isfinite
 from types import MappingProxyType
@@ -65,8 +66,15 @@ from .business_schema import (
 from .errors import FeishuSourceValidationError
 
 FEISHU_V2_MANAGED_KEY_VERSION: Final[str] = "ctta:v2"
+_CANONICAL_TABLE_KEYS: Final[frozenset[str]] = frozenset(
+    table_key for table_key, _table_name in CANONICAL_BUSINESS_TABLES
+)
+_CANONICAL_TABLE_KEY_PATTERN: Final[str] = "|".join(
+    re.escape(table_key) for table_key, _table_name in CANONICAL_BUSINESS_TABLES
+)
 FEISHU_V2_MANAGED_KEY_PATTERN: Final[re.Pattern[str]] = re.compile(
-    rf"^{re.escape(FEISHU_V2_MANAGED_KEY_VERSION)}:[a-z0-9_]+:[0-9a-f]{{64}}$"
+    rf"^{re.escape(FEISHU_V2_MANAGED_KEY_VERSION)}:"
+    rf"(?:{_CANONICAL_TABLE_KEY_PATTERN}):[0-9a-f]{{64}}$"
 )
 FEISHU_V2_MARKET_SCOPE_STATEMENT: Final[str] = (
     "WW Puzzle/Tabletop selected Top-N sample (cap 1000)"
@@ -94,6 +102,10 @@ _RISK_SEVERITY_ORDER: Final[Mapping[RiskSeverity, int]] = MappingProxyType(
         RiskSeverity.LOW: 2,
     }
 )
+
+
+def _is_canonical_table_key(value: object) -> bool:
+    return isinstance(value, str) and value in _CANONICAL_TABLE_KEYS
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -498,8 +510,8 @@ def canonical_feishu_v2_identity_document(
 
     if len(identity_fields) != len(identity_values) or not identity_fields:
         raise FeishuSourceValidationError("managed-key identity shape is invalid")
-    if not isinstance(canonical_table_key, str) or not canonical_table_key:
-        raise FeishuSourceValidationError("managed-key table key is invalid")
+    if not _is_canonical_table_key(canonical_table_key):
+        raise FeishuSourceValidationError("managed-key table key is not canonical")
     normalized_record_type: object
     if record_type is None:
         normalized_record_type = None
@@ -533,33 +545,32 @@ def canonical_feishu_v2_identity_document(
 def _managed_key_identity_spec(
     canonical_table_key: str,
     record_type: str | None,
+    identity_specs: Mapping[tuple[str, str | None], FeishuRecordIdentitySpec],
 ) -> FeishuRecordIdentitySpec:
     """Resolve one frozen registry identity for managed-key construction."""
 
-    canonical_table_keys = {table_key for table_key, _table_name in CANONICAL_BUSINESS_TABLES}
-    if not isinstance(canonical_table_key, str) or canonical_table_key not in canonical_table_keys:
+    if not _is_canonical_table_key(canonical_table_key):
         raise FeishuSourceValidationError("managed-key table key is not canonical")
     if record_type is not None and not isinstance(record_type, str):
         raise FeishuSourceValidationError("managed-key record type is invalid")
-    contract = build_feishu_business_delivery_contract()
-    table = next((item for item in contract.tables if item.key == canonical_table_key), None)
-    if table is None:
-        raise FeishuSourceValidationError("managed-key table key is not registered")
-    matches = tuple(spec for spec in table.identity_specs if spec.record_type == record_type)
-    if len(matches) != 1:
+    identity_spec = identity_specs.get((canonical_table_key, record_type))
+    if identity_spec is None:
         raise FeishuSourceValidationError("managed-key record type is not frozen")
-    return matches[0]
+    return identity_spec
 
 
-def feishu_v2_managed_key_for_identity(
+def _managed_key_for_identity_with_specs(
     canonical_table_key: str,
     record_type: str | None,
     identity_fields: tuple[str, ...],
     identity_values: tuple[object, ...],
+    identity_specs: Mapping[tuple[str, str | None], FeishuRecordIdentitySpec],
 ) -> str:
-    """Build and validate one deterministic FEISHU-004 ``ctta:v2`` key."""
-
-    identity_spec = _managed_key_identity_spec(canonical_table_key, record_type)
+    identity_spec = _managed_key_identity_spec(
+        canonical_table_key,
+        record_type,
+        identity_specs,
+    )
     if not isinstance(identity_fields, tuple) or identity_fields != identity_spec.identity_fields:
         raise FeishuSourceValidationError("managed-key identity fields are not frozen")
     if not isinstance(identity_values, tuple):
@@ -583,6 +594,40 @@ def feishu_v2_managed_key_for_identity(
     return managed_key
 
 
+@lru_cache(maxsize=1)
+def _default_managed_key_identity_specs() -> Mapping[
+    tuple[str, str | None], FeishuRecordIdentitySpec
+]:
+    """Cache only immutable identity metadata for the standalone key helper."""
+
+    contract = build_feishu_business_delivery_contract()
+    validate_feishu_business_delivery_contract(contract)
+    return MappingProxyType(
+        {
+            (table.key, identity.record_type): identity
+            for table in contract.tables
+            for identity in table.identity_specs
+        }
+    )
+
+
+def feishu_v2_managed_key_for_identity(
+    canonical_table_key: str,
+    record_type: str | None,
+    identity_fields: tuple[str, ...],
+    identity_values: tuple[object, ...],
+) -> str:
+    """Build and validate one deterministic FEISHU-004 ``ctta:v2`` key."""
+
+    return _managed_key_for_identity_with_specs(
+        canonical_table_key,
+        record_type,
+        identity_fields,
+        identity_values,
+        _default_managed_key_identity_specs(),
+    )
+
+
 def managed_key_for_identity(
     canonical_table_key: str,
     record_type: str | None,
@@ -599,10 +644,19 @@ def managed_key_for_identity(
     )
 
 
-def is_valid_feishu_v2_managed_key(value: object) -> bool:
-    """Return whether a value matches the exact Phase C1 managed-key regex."""
+def is_valid_feishu_v2_managed_key(
+    value: object,
+    expected_table_key: str | None = None,
+) -> bool:
+    """Return whether a value matches the exact Phase C1 managed-key contract."""
 
-    return isinstance(value, str) and FEISHU_V2_MANAGED_KEY_PATTERN.fullmatch(value) is not None
+    if expected_table_key is not None and not _is_canonical_table_key(expected_table_key):
+        return False
+    if not isinstance(value, str) or FEISHU_V2_MANAGED_KEY_PATTERN.fullmatch(value) is None:
+        return False
+    if expected_table_key is not None:
+        return value.startswith(f"{FEISHU_V2_MANAGED_KEY_VERSION}:{expected_table_key}:")
+    return True
 
 
 def _identity_sort_key(
@@ -653,14 +707,60 @@ def _schema_plan_map(plan: FeishuV2SchemaPlan) -> Mapping[str, FeishuV2TableSche
     return MappingProxyType({table.key: table for table in plan.tables})
 
 
-def _identity_spec(
-    table: FeishuBusinessTableSpec,
-    record_type: str | None,
-) -> FeishuRecordIdentitySpec:
-    matches = tuple(spec for spec in table.identity_specs if spec.record_type == record_type)
-    if len(matches) != 1:
-        raise FeishuSourceValidationError("projection record has no unique identity specification")
-    return matches[0]
+@dataclass(frozen=True, slots=True)
+class _FeishuV2ProjectionContext:
+    """Immutable metadata shared by one complete projection operation."""
+
+    contract: FeishuBusinessDeliveryContract
+    schema_plan: FeishuV2SchemaPlan
+    table_specs: Mapping[str, FeishuBusinessTableSpec]
+    schema_tables: Mapping[str, FeishuV2TableSchemaPlan]
+    identity_specs: Mapping[tuple[str, str | None], FeishuRecordIdentitySpec]
+
+    @classmethod
+    def from_parts(
+        cls,
+        contract: FeishuBusinessDeliveryContract,
+        schema_plan: FeishuV2SchemaPlan,
+    ) -> _FeishuV2ProjectionContext:
+        identity_specs = MappingProxyType(
+            {
+                (table.key, identity.record_type): identity
+                for table in contract.tables
+                for identity in table.identity_specs
+            }
+        )
+        return cls(
+            contract=contract,
+            schema_plan=schema_plan,
+            table_specs=_table_spec_map(contract),
+            schema_tables=_schema_plan_map(schema_plan),
+            identity_specs=identity_specs,
+        )
+
+    def table_spec(self, table_key: str) -> FeishuBusinessTableSpec:
+        table = self.table_specs.get(table_key)
+        if table is None:
+            raise FeishuSourceValidationError("projection table is not canonical")
+        return table
+
+    def schema_table(self, table_key: str) -> FeishuV2TableSchemaPlan:
+        schema_table = self.schema_tables.get(table_key)
+        if schema_table is None:
+            raise FeishuSourceValidationError("projection schema table is not canonical")
+        return schema_table
+
+    def identity_spec(
+        self,
+        table_key: str,
+        record_type: str | None,
+    ) -> FeishuRecordIdentitySpec:
+        identity_spec = self.identity_specs.get((table_key, record_type))
+        if identity_spec is None:
+            raise FeishuSourceValidationError(
+                "projection record has no unique identity specification"
+            )
+        return identity_spec
 
 
 def _record_identity_values(
@@ -715,6 +815,7 @@ def _derive_field_value(
     field: FeishuBusinessFieldSpec,
     source_spec: FeishuBusinessFieldSourceSpec,
     *,
+    context: _FeishuV2ProjectionContext,
     canonical_table_key: str,
     record_type: str | None,
     source_rows: Mapping[str, object | None],
@@ -730,11 +831,12 @@ def _derive_field_value(
     if code is None:
         raise FeishuSourceValidationError("projection field has no supported derivation")
     if code == "technical_key_from_frozen_identity":
-        return feishu_v2_managed_key_for_identity(
+        return _managed_key_for_identity_with_specs(
             canonical_table_key,
             record_type,
             source_spec.source_fields,
             identity_values,
+            context.identity_specs,
         )
     if code == "fixed_market_scope_statement":
         return cast(str, _parameter(source_spec, "scope_statement"))
@@ -919,6 +1021,7 @@ def _resolve_field_value(
     field: FeishuBusinessFieldSpec,
     source_spec: FeishuBusinessFieldSourceSpec,
     *,
+    context: _FeishuV2ProjectionContext,
     canonical_table_key: str,
     record_type: str | None,
     source_rows: Mapping[str, object | None],
@@ -943,6 +1046,7 @@ def _resolve_field_value(
     return _derive_field_value(
         field,
         source_spec,
+        context=context,
         canonical_table_key=canonical_table_key,
         record_type=record_type,
         source_rows=source_rows,
@@ -959,6 +1063,7 @@ def _resolve_field_value(
 def _project_record(
     table: FeishuBusinessTableSpec,
     *,
+    context: _FeishuV2ProjectionContext,
     row: object | None,
     record_type: str | None,
     source_rows: Mapping[str, object | None],
@@ -969,18 +1074,19 @@ def _project_record(
     metric_definition: FeishuMetricDefinitionSpec | None = None,
     quality_spec: FeishuDataQualityStatusSpec | None = None,
 ) -> FeishuV2ProjectedRecord:
-    identity_spec = _identity_spec(table, record_type)
+    identity_spec = context.identity_spec(table.key, record_type)
     identity_values = _record_identity_values(
         identity_spec,
         row,
         record_type,
         identity_overrides,
     )
-    managed_key = feishu_v2_managed_key_for_identity(
+    managed_key = _managed_key_for_identity_with_specs(
         table.key,
         record_type,
         identity_spec.identity_fields,
         identity_values,
+        context.identity_specs,
     )
     fields: dict[str, object] = {}
     for field in table.fields:
@@ -993,6 +1099,7 @@ def _project_record(
             raw_value = _resolve_field_value(
                 field,
                 source_spec,
+                context=context,
                 canonical_table_key=table.key,
                 record_type=record_type,
                 source_rows=source_rows,
@@ -1017,6 +1124,7 @@ def _project_record(
 def _sort_records(
     table: FeishuBusinessTableSpec,
     records: Iterable[FeishuV2ProjectedRecord],
+    context: _FeishuV2ProjectionContext,
 ) -> tuple[FeishuV2ProjectedRecord, ...]:
     values = tuple(records)
     return tuple(
@@ -1025,7 +1133,7 @@ def _sort_records(
             key=lambda record: _identity_sort_key(
                 table.key,
                 record.record_type,
-                _identity_spec(table, record.record_type).identity_fields,
+                context.identity_spec(table.key, record.record_type).identity_fields,
                 record.source_identity,
             ),
         )
@@ -1035,6 +1143,7 @@ def _sort_records(
 def _build_overview_projection(
     sources: FeishuV2ProjectionSources,
     table: FeishuBusinessTableSpec,
+    context: _FeishuV2ProjectionContext,
 ) -> FeishuV2TableProjection:
     summaries = sources.theme_decision_summaries
     launches = sources.theme_launch_window_assessments
@@ -1082,6 +1191,7 @@ def _build_overview_projection(
         records.append(
             _project_record(
                 table,
+                context=context,
                 row=summary,
                 record_type=None,
                 source_rows={"theme_decision_summaries": summary},
@@ -1093,7 +1203,7 @@ def _build_overview_projection(
     return FeishuV2TableProjection(
         table_key=table.key,
         table_name=table.name,
-        records=_sort_records(table, records),
+        records=_sort_records(table, records, context),
         logical_field_count=len(table.fields),
         non_primary_field_count=sum(not field.is_primary_technical_key for field in table.fields),
     )
@@ -1119,6 +1229,7 @@ def _index_optional_theme_rows(
 def _build_history_projection(
     sources: FeishuV2ProjectionSources,
     table: FeishuBusinessTableSpec,
+    context: _FeishuV2ProjectionContext,
 ) -> FeishuV2TableProjection:
     anchors = sources.theme_monthly_metrics
     _require_unique((_theme_identity(row) for row in anchors), "history anchor")
@@ -1173,6 +1284,7 @@ def _build_history_projection(
         records.append(
             _project_record(
                 table,
+                context=context,
                 row=anchor,
                 record_type=None,
                 source_rows=source_rows,
@@ -1181,7 +1293,7 @@ def _build_history_projection(
     return FeishuV2TableProjection(
         table_key=table.key,
         table_name=table.name,
-        records=_sort_records(table, records),
+        records=_sort_records(table, records, context),
         logical_field_count=len(table.fields),
         non_primary_field_count=sum(not field.is_primary_technical_key for field in table.fields),
     )
@@ -1190,6 +1302,7 @@ def _build_history_projection(
 def _build_subgenre_projection(
     sources: FeishuV2ProjectionSources,
     table: FeishuBusinessTableSpec,
+    context: _FeishuV2ProjectionContext,
 ) -> FeishuV2TableProjection:
     fits = sources.theme_category_fit_assessments
     migrations = sources.theme_migration_hypotheses
@@ -1226,6 +1339,7 @@ def _build_subgenre_projection(
         records.append(
             _project_record(
                 table,
+                context=context,
                 row=fit,
                 record_type="category_fit",
                 source_rows={"theme_category_fit_assessments": fit},
@@ -1235,6 +1349,7 @@ def _build_subgenre_projection(
         records.append(
             _project_record(
                 table,
+                context=context,
                 row=migration,
                 record_type="migration_hypothesis",
                 source_rows={"theme_migration_hypotheses": migration},
@@ -1243,7 +1358,7 @@ def _build_subgenre_projection(
     return FeishuV2TableProjection(
         table_key=table.key,
         table_name=table.name,
-        records=_sort_records(table, records),
+        records=_sort_records(table, records, context),
         logical_field_count=len(table.fields),
         non_primary_field_count=sum(not field.is_primary_technical_key for field in table.fields),
     )
@@ -1252,6 +1367,7 @@ def _build_subgenre_projection(
 def _build_representative_projection(
     sources: FeishuV2ProjectionSources,
     table: FeishuBusinessTableSpec,
+    context: _FeishuV2ProjectionContext,
 ) -> FeishuV2TableProjection:
     rows = sources.theme_representative_games
     _require_unique(
@@ -1272,6 +1388,7 @@ def _build_representative_projection(
     records = tuple(
         _project_record(
             table,
+            context=context,
             row=row,
             record_type=None,
             source_rows={"theme_representative_games": row},
@@ -1281,7 +1398,7 @@ def _build_representative_projection(
     return FeishuV2TableProjection(
         table_key=table.key,
         table_name=table.name,
-        records=_sort_records(table, records),
+        records=_sort_records(table, records, context),
         logical_field_count=len(table.fields),
         non_primary_field_count=sum(not field.is_primary_technical_key for field in table.fields),
     )
@@ -1290,6 +1407,7 @@ def _build_representative_projection(
 def _build_metric_quality_projection(
     sources: FeishuV2ProjectionSources,
     table: FeishuBusinessTableSpec,
+    context: _FeishuV2ProjectionContext,
 ) -> FeishuV2TableProjection:
     _require_unique(
         (_period_identity(row) for row in sources.monthly_market_totals),
@@ -1300,6 +1418,7 @@ def _build_metric_quality_projection(
         records.append(
             _project_record(
                 table,
+                context=context,
                 row=None,
                 record_type="metric_definition",
                 source_rows={},
@@ -1316,6 +1435,7 @@ def _build_metric_quality_projection(
             records.append(
                 _project_record(
                     table,
+                    context=context,
                     row=total,
                     record_type="data_quality_status",
                     source_rows={"monthly_market_totals": total},
@@ -1329,7 +1449,7 @@ def _build_metric_quality_projection(
     return FeishuV2TableProjection(
         table_key=table.key,
         table_name=table.name,
-        records=_sort_records(table, records),
+        records=_sort_records(table, records, context),
         logical_field_count=len(table.fields),
         non_primary_field_count=sum(not field.is_primary_technical_key for field in table.fields),
     )
@@ -1421,6 +1541,15 @@ _SUPPORTED_DERIVATIONS: Final[frozenset[str]] = frozenset(
 )
 
 
+def _build_projection_context() -> _FeishuV2ProjectionContext:
+    """Build and validate one immutable metadata context for one operation."""
+
+    contract = build_feishu_business_delivery_contract()
+    schema_plan = build_feishu_v2_schema_plan()
+    _validate_registry_and_schema(contract, schema_plan)
+    return _FeishuV2ProjectionContext.from_parts(contract, schema_plan)
+
+
 def _validate_normalized_logical_value(value: object, logical_type: str) -> None:
     if value is None:
         return
@@ -1445,6 +1574,7 @@ def _validate_projected_record(
     record: FeishuV2ProjectedRecord,
     table: FeishuBusinessTableSpec,
     schema_table: FeishuV2TableSchemaPlan,
+    context: _FeishuV2ProjectionContext,
 ) -> None:
     if record.table_key != table.key:
         raise FeishuSourceValidationError("projected record table key does not match its table")
@@ -1452,16 +1582,17 @@ def _validate_projected_record(
         raise FeishuSourceValidationError("projected record type is not valid for its table")
     if not table.record_types and record.record_type is not None:
         raise FeishuSourceValidationError("single-type projected record has an unexpected type")
-    identity_spec = _identity_spec(table, record.record_type)
+    identity_spec = context.identity_spec(table.key, record.record_type)
     if len(record.source_identity) != len(identity_spec.identity_fields):
         raise FeishuSourceValidationError("projected record identity field count is invalid")
     if any(value is None for value in record.source_identity):
         raise FeishuSourceValidationError("projected record identity contains NULL")
-    expected_key = feishu_v2_managed_key_for_identity(
+    expected_key = _managed_key_for_identity_with_specs(
         table.key,
         record.record_type,
         identity_spec.identity_fields,
         record.source_identity,
+        context.identity_specs,
     )
     if record.managed_key != expected_key:
         raise FeishuSourceValidationError("projected record managed key does not match identity")
@@ -1503,18 +1634,14 @@ def _validate_projected_record(
                 )
 
 
-def validate_feishu_v2_business_projection(
+def _validate_feishu_v2_business_projection(
     projection: FeishuV2BusinessProjection,
+    context: _FeishuV2ProjectionContext,
 ) -> FeishuV2BusinessProjection:
-    """Validate the exact registry/schema shape of a pure projection."""
+    """Validate a projection against one already-built metadata context."""
 
-    if not isinstance(projection, FeishuV2BusinessProjection):
-        raise FeishuSourceValidationError("projection has an unsupported model")
-    contract = build_feishu_business_delivery_contract()
-    plan = build_feishu_v2_schema_plan()
-    _validate_registry_and_schema(contract, plan)
-    table_specs = _table_spec_map(contract)
-    schema_tables = _schema_plan_map(plan)
+    table_specs = context.table_specs
+    schema_tables = context.schema_tables
     expected_table_keys = tuple(key for key, _name in CANONICAL_BUSINESS_TABLES)
     actual_table_keys = tuple(table.table_key for table in projection.tables)
     if actual_table_keys != expected_table_keys:
@@ -1530,37 +1657,50 @@ def validate_feishu_v2_business_projection(
             raise FeishuSourceValidationError("business projection logical field count is invalid")
         if table_projection.non_primary_field_count != schema_table.non_primary_field_count:
             raise FeishuSourceValidationError("business projection non-primary count is invalid")
-        source_identities: list[tuple[object, ...]] = []
+        source_identities: set[tuple[object, ...]] = set()
         managed_keys: set[str] = set()
-        record_values: list[FeishuV2ProjectedRecord] = []
+        canonical_identity_documents: set[str] = set()
         identity_documents: list[str] = []
         for record in table_projection.records:
-            _validate_projected_record(record, table, schema_table)
+            _validate_projected_record(record, table, schema_table, context)
             if record.source_identity in source_identities:
                 raise FeishuSourceValidationError("business projection contains duplicate identity")
             if record.managed_key in managed_keys:
                 raise FeishuSourceValidationError(
                     "business projection contains duplicate managed key"
                 )
-            if any(record == previous for previous in record_values):
-                raise FeishuSourceValidationError("business projection contains duplicate record")
+            # An exact record duplicate necessarily repeats both its source identity
+            # and managed key, so the two O(1)-average checks above reject it.
             identity_document = canonical_feishu_v2_identity_document(
                 table.key,
                 record.record_type,
-                _identity_spec(table, record.record_type).identity_fields,
+                context.identity_spec(table.key, record.record_type).identity_fields,
                 record.source_identity,
             )
-            if identity_document in identity_documents:
+            if identity_document in canonical_identity_documents:
                 raise FeishuSourceValidationError(
                     "business projection contains duplicate canonical identity"
                 )
-            source_identities.append(record.source_identity)
+            source_identities.add(record.source_identity)
             managed_keys.add(record.managed_key)
-            record_values.append(record)
+            canonical_identity_documents.add(identity_document)
             identity_documents.append(identity_document)
         if tuple(identity_documents) != tuple(sorted(identity_documents)):
             raise FeishuSourceValidationError("business projection record order is not canonical")
     return projection
+
+
+def validate_feishu_v2_business_projection(
+    projection: FeishuV2BusinessProjection,
+) -> FeishuV2BusinessProjection:
+    """Validate the exact registry/schema shape of a pure projection."""
+
+    if not isinstance(projection, FeishuV2BusinessProjection):
+        raise FeishuSourceValidationError("projection has an unsupported model")
+    return _validate_feishu_v2_business_projection(
+        projection,
+        _build_projection_context(),
+    )
 
 
 def build_feishu_v2_business_projection(
@@ -1570,10 +1710,7 @@ def build_feishu_v2_business_projection(
 
     if not isinstance(sources, FeishuV2ProjectionSources):
         raise FeishuSourceValidationError("projection sources have an unsupported model")
-    contract = build_feishu_business_delivery_contract()
-    plan = build_feishu_v2_schema_plan()
-    _validate_registry_and_schema(contract, plan)
-    table_specs = _table_spec_map(contract)
+    context = _build_projection_context()
     table_builders = {
         "theme_decision_overview": _build_overview_projection,
         "theme_monthly_history": _build_history_projection,
@@ -1583,11 +1720,11 @@ def build_feishu_v2_business_projection(
     }
     table_projections: list[FeishuV2TableProjection] = []
     for table_key, _table_name in CANONICAL_BUSINESS_TABLES:
-        table = table_specs[table_key]
+        table = context.table_spec(table_key)
         builder = table_builders[table_key]
-        table_projections.append(builder(sources, table))
+        table_projections.append(builder(sources, table, context))
     projection = FeishuV2BusinessProjection(tuple(table_projections))
-    return validate_feishu_v2_business_projection(projection)
+    return _validate_feishu_v2_business_projection(projection, context)
 
 
 def build_feishu_business_projection(

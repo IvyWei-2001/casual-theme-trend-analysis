@@ -9,6 +9,7 @@ from math import inf
 
 import pytest
 
+import src.feishu.business_projection as projection_module
 from src.analysis.decision_models import (
     CategoryFitState,
     CompetitiveStructureRiskBand,
@@ -55,6 +56,7 @@ from src.feishu.business_projection import (
     build_feishu_v2_business_projection,
     canonical_feishu_v2_identity_document,
     feishu_v2_managed_key_for_identity,
+    is_valid_feishu_v2_managed_key,
     normalize_feishu_v2_logical_value,
     serialize_feishu_v2_tuple_text,
     validate_feishu_v2_business_projection,
@@ -1103,3 +1105,125 @@ def test_projection_models_reject_malformed_direct_construction() -> None:
         )
     with pytest.raises(FeishuSourceValidationError):
         FeishuV2BusinessProjection(tables=(object(),) * 5)  # type: ignore[arg-type]
+
+
+def test_top_level_projection_build_uses_one_contract_and_schema_plan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    contract_calls = 0
+    schema_plan_calls = 0
+    original_contract_builder = projection_module.build_feishu_business_delivery_contract
+    original_schema_plan_builder = projection_module.build_feishu_v2_schema_plan
+
+    def counted_contract_builder() -> object:
+        nonlocal contract_calls
+        contract_calls += 1
+        return original_contract_builder()
+
+    def counted_schema_plan_builder() -> object:
+        nonlocal schema_plan_calls
+        schema_plan_calls += 1
+        return original_schema_plan_builder()
+
+    monkeypatch.setattr(
+        projection_module,
+        "build_feishu_business_delivery_contract",
+        counted_contract_builder,
+    )
+    monkeypatch.setattr(
+        projection_module,
+        "build_feishu_v2_schema_plan",
+        counted_schema_plan_builder,
+    )
+
+    build_feishu_v2_business_projection(_sources())
+
+    assert contract_calls == 1
+    assert schema_plan_calls == 1
+
+
+def test_public_projection_validator_uses_one_contract_and_schema_plan(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    projection = build_feishu_v2_business_projection(_sources())
+    contract_calls = 0
+    schema_plan_calls = 0
+    original_contract_builder = projection_module.build_feishu_business_delivery_contract
+    original_schema_plan_builder = projection_module.build_feishu_v2_schema_plan
+
+    def counted_contract_builder() -> object:
+        nonlocal contract_calls
+        contract_calls += 1
+        return original_contract_builder()
+
+    def counted_schema_plan_builder() -> object:
+        nonlocal schema_plan_calls
+        schema_plan_calls += 1
+        return original_schema_plan_builder()
+
+    monkeypatch.setattr(
+        projection_module,
+        "build_feishu_business_delivery_contract",
+        counted_contract_builder,
+    )
+    monkeypatch.setattr(
+        projection_module,
+        "build_feishu_v2_schema_plan",
+        counted_schema_plan_builder,
+    )
+
+    assert validate_feishu_v2_business_projection(projection) == projection
+    assert contract_calls == 1
+    assert schema_plan_calls == 1
+
+
+def test_managed_key_validation_requires_canonical_and_expected_table_key() -> None:
+    identity_fields = ("scope_name", "cadence", "period_start", "period_end", "game_theme")
+    identity = (SCOPE, "monthly", START, END, THEME)
+    key = feishu_v2_managed_key_for_identity(
+        "theme_decision_overview", None, identity_fields, identity
+    )
+    unknown_key = f"{FEISHU_V2_MANAGED_KEY_VERSION}:unknown_table:{'0' * 64}"
+
+    assert is_valid_feishu_v2_managed_key(key)
+    assert is_valid_feishu_v2_managed_key(
+        key,
+        expected_table_key="theme_decision_overview",
+    )
+    assert not is_valid_feishu_v2_managed_key(
+        key,
+        expected_table_key="theme_monthly_history",
+    )
+    assert not is_valid_feishu_v2_managed_key(
+        key,
+        expected_table_key="unknown_table",
+    )
+    assert FEISHU_V2_MANAGED_KEY_PATTERN.fullmatch(unknown_key) is None
+    assert not is_valid_feishu_v2_managed_key(unknown_key)
+    with pytest.raises(FeishuSourceValidationError):
+        canonical_feishu_v2_identity_document(
+            "unknown_table",
+            None,
+            identity_fields,
+            identity,
+        )
+
+
+def test_projection_managed_keys_remain_byte_stable() -> None:
+    def key_snapshot(
+        projection: FeishuV2BusinessProjection,
+    ) -> tuple[tuple[str, str | None, tuple[object, ...], str], ...]:
+        return tuple(
+            (
+                table.table_key,
+                record.record_type,
+                record.source_identity,
+                record.managed_key,
+            )
+            for table in projection.tables
+            for record in table.records
+        )
+
+    first = build_feishu_v2_business_projection(_sources())
+    second = build_feishu_v2_business_projection(_sources())
+    assert key_snapshot(first) == key_snapshot(second)
