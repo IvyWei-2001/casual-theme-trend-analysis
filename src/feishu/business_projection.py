@@ -1458,9 +1458,12 @@ def _build_metric_quality_projection(
 def _validate_registry_and_schema(
     contract: FeishuBusinessDeliveryContract,
     plan: FeishuV2SchemaPlan,
+    *,
+    contract_validated: bool = False,
 ) -> None:
-    validate_feishu_business_delivery_contract(contract)
-    validate_feishu_v2_schema_plan(plan)
+    if not contract_validated:
+        validate_feishu_business_delivery_contract(contract)
+    validate_feishu_v2_schema_plan(plan, contract=contract)
     if contract.contract_version != FEISHU_BUSINESS_CONTRACT_VERSION:
         raise FeishuSourceValidationError("projection contract version is unsupported")
     if tuple((table.key, table.name) for table in contract.tables) != CANONICAL_BUSINESS_TABLES:
@@ -1545,8 +1548,9 @@ def _build_projection_context() -> _FeishuV2ProjectionContext:
     """Build and validate one immutable metadata context for one operation."""
 
     contract = build_feishu_business_delivery_contract()
-    schema_plan = build_feishu_v2_schema_plan()
-    _validate_registry_and_schema(contract, schema_plan)
+    validate_feishu_business_delivery_contract(contract)
+    schema_plan = build_feishu_v2_schema_plan(contract=contract)
+    _validate_registry_and_schema(contract, schema_plan, contract_validated=True)
     return _FeishuV2ProjectionContext.from_parts(contract, schema_plan)
 
 

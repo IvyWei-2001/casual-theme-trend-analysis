@@ -202,6 +202,78 @@ def test_plan_flags_are_all_disabled_and_repeated_builds_are_equal() -> None:
     assert format_feishu_v2_schema_plan_only(first) == format_feishu_v2_schema_plan_only(second)
 
 
+def test_supplied_contract_schema_plan_matches_the_no_argument_output() -> None:
+    contract = build_feishu_business_delivery_contract()
+
+    assert build_feishu_v2_schema_plan(contract=contract) == build_feishu_v2_schema_plan()
+
+
+def test_supplied_contract_schema_build_and_validation_do_not_rebuild_contract(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    contract = build_feishu_business_delivery_contract()
+    plan = build_feishu_v2_schema_plan(contract=contract)
+    contract_calls = 0
+
+    def unexpected_contract_builder() -> object:
+        nonlocal contract_calls
+        contract_calls += 1
+        raise AssertionError("supplied schema contract was rebuilt")
+
+    monkeypatch.setattr(
+        business_schema_module,
+        "build_feishu_business_delivery_contract",
+        unexpected_contract_builder,
+    )
+
+    assert build_feishu_v2_schema_plan(contract=contract) == plan
+    assert validate_feishu_v2_schema_plan(plan, contract=contract) == plan
+    assert contract_calls == 0
+
+
+def test_no_argument_schema_plan_build_constructs_one_contract(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    contract_calls = 0
+    original_builder = business_schema_module.build_feishu_business_delivery_contract
+
+    def counted_contract_builder() -> object:
+        nonlocal contract_calls
+        contract_calls += 1
+        return original_builder()
+
+    monkeypatch.setattr(
+        business_schema_module,
+        "build_feishu_business_delivery_contract",
+        counted_contract_builder,
+    )
+
+    assert business_schema_module.build_feishu_v2_schema_plan().table_count == 5
+    assert contract_calls == 1
+
+
+def test_no_argument_schema_plan_validation_constructs_one_contract(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    plan = build_feishu_v2_schema_plan()
+    contract_calls = 0
+    original_builder = business_schema_module.build_feishu_business_delivery_contract
+
+    def counted_contract_builder() -> object:
+        nonlocal contract_calls
+        contract_calls += 1
+        return original_builder()
+
+    monkeypatch.setattr(
+        business_schema_module,
+        "build_feishu_business_delivery_contract",
+        counted_contract_builder,
+    )
+
+    assert business_schema_module.validate_feishu_v2_schema_plan(plan) == plan
+    assert contract_calls == 1
+
+
 def test_plan_builder_does_not_construct_config_client_database_or_files(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

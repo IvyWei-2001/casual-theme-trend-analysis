@@ -10,6 +10,7 @@ from math import inf
 import pytest
 
 import src.feishu.business_projection as projection_module
+import src.feishu.business_schema as schema_module
 from src.analysis.decision_models import (
     CategoryFitState,
     CompetitiveStructureRiskBand,
@@ -1120,13 +1121,18 @@ def test_top_level_projection_build_uses_one_contract_and_schema_plan(
         contract_calls += 1
         return original_contract_builder()
 
-    def counted_schema_plan_builder() -> object:
+    def counted_schema_plan_builder(*, contract: object | None = None) -> object:
         nonlocal schema_plan_calls
         schema_plan_calls += 1
-        return original_schema_plan_builder()
+        return original_schema_plan_builder(contract=contract)  # type: ignore[arg-type]
 
     monkeypatch.setattr(
         projection_module,
+        "build_feishu_business_delivery_contract",
+        counted_contract_builder,
+    )
+    monkeypatch.setattr(
+        schema_module,
         "build_feishu_business_delivery_contract",
         counted_contract_builder,
     )
@@ -1156,13 +1162,18 @@ def test_public_projection_validator_uses_one_contract_and_schema_plan(
         contract_calls += 1
         return original_contract_builder()
 
-    def counted_schema_plan_builder() -> object:
+    def counted_schema_plan_builder(*, contract: object | None = None) -> object:
         nonlocal schema_plan_calls
         schema_plan_calls += 1
-        return original_schema_plan_builder()
+        return original_schema_plan_builder(contract=contract)  # type: ignore[arg-type]
 
     monkeypatch.setattr(
         projection_module,
+        "build_feishu_business_delivery_contract",
+        counted_contract_builder,
+    )
+    monkeypatch.setattr(
+        schema_module,
         "build_feishu_business_delivery_contract",
         counted_contract_builder,
     )

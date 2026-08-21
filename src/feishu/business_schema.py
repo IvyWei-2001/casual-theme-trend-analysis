@@ -17,6 +17,7 @@ from .business_contract import (
     FeishuLogicalType,
     FeishuRecordIdentitySpec,
     build_feishu_business_delivery_contract,
+    validate_feishu_business_delivery_contract,
 )
 from .business_contract import (
     FEISHU_DASHBOARD_SETUP_STATUS as FEISHU_PHASE_A_DASHBOARD_SETUP_STATUS,
@@ -536,10 +537,24 @@ def _unsupported_capabilities(
     return tuple(capabilities)
 
 
-def build_feishu_v2_schema_plan() -> FeishuV2SchemaPlan:
+def _validated_phase_a_contract(
+    contract: FeishuBusinessDeliveryContract,
+) -> FeishuBusinessDeliveryContract:
+    try:
+        return validate_feishu_business_delivery_contract(contract)
+    except ValueError:
+        raise FeishuSchemaValidationError("Phase A contract validation failed") from None
+
+
+def build_feishu_v2_schema_plan(
+    *,
+    contract: FeishuBusinessDeliveryContract | None = None,
+) -> FeishuV2SchemaPlan:
     """Build the V2 schema metadata plan from the Phase A contract only."""
 
-    contract = build_feishu_business_delivery_contract()
+    if contract is None:
+        contract = build_feishu_business_delivery_contract()
+    contract = _validated_phase_a_contract(contract)
     dashboard_status = _phase_a_dashboard_status(contract)
     tables = tuple(
         _build_table_plan(table, dashboard_status=dashboard_status) for table in contract.tables
@@ -571,15 +586,21 @@ def build_feishu_v2_schema_plan() -> FeishuV2SchemaPlan:
         file_writes=False,
         runtime_target_identifiers_present=False,
     )
-    return validate_feishu_v2_schema_plan(plan)
+    return validate_feishu_v2_schema_plan(plan, contract=contract)
 
 
-def validate_feishu_v2_schema_plan(plan: FeishuV2SchemaPlan) -> FeishuV2SchemaPlan:
+def validate_feishu_v2_schema_plan(
+    plan: FeishuV2SchemaPlan,
+    *,
+    contract: FeishuBusinessDeliveryContract | None = None,
+) -> FeishuV2SchemaPlan:
     """Validate the immutable V2 plan against the frozen Phase A contract."""
 
     if not isinstance(plan, FeishuV2SchemaPlan):
         raise FeishuSchemaValidationError("plan must be a FeishuV2SchemaPlan")
-    contract = build_feishu_business_delivery_contract()
+    if contract is None:
+        contract = build_feishu_business_delivery_contract()
+    contract = _validated_phase_a_contract(contract)
     phase_a_dashboard_status = _phase_a_dashboard_status(contract)
     if plan.contract_version != FEISHU_BUSINESS_CONTRACT_VERSION:
         raise FeishuSchemaValidationError("V2 schema plan contract version changed")
