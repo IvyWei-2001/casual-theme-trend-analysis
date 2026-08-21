@@ -4,10 +4,11 @@ Contract version: `FEISHU004_V1`
 
 Status: Phase A contract freeze accepted and complete; Phase B typed runtime
 configuration and pure schema planning are accepted and complete; Phase C1
-adds only a pure five-table business-record projection.  This document and
-`src/feishu/business_contract.py` are the authoritative delivery contract.
-The registry, schema plan, and projection are immutable and deterministic; no
-stage builds Feishu request payloads.
+projection and Phase C2 existing-record reconciliation planning are accepted
+and complete.  This document and `src/feishu/business_contract.py` are the
+authoritative delivery contract.  The registry, schema plan, projection, and
+reconciliation plan are immutable and deterministic; no stage builds Feishu
+request payloads.
 
 ## 1. Product and safety boundary
 
@@ -481,9 +482,9 @@ typed rows into exactly the five canonical `FEISHU004_V1` business-record
 populations, in registry/schema-plan order.  It does not create fields, read
 or write Feishu records, build HTTP payloads, reconcile current records, load
 configuration, access environment/YAML/`.env`, access DuckDB or Parquet, make
-network requests, or instantiate a Feishu client.  Phase C2 remains the pure
-reconciliation stage; live delivery is still deferred and AUTOMATION-001
-remains paused.
+network requests, or instantiate a Feishu client.  Phase C2 is the pure
+existing-record reconciliation stage; live delivery is still deferred and
+AUTOMATION-001 remains paused.
 
 The managed-key contract is frozen at version `ctta:v2` with the exact shape
 `ctta:v2:<canonical_table_key>:<64-lowercase-hex-sha256>`.  The digest covers a
@@ -515,6 +516,47 @@ zero expected count and otherwise uses observed divided by expected with the
 frozen complete/partial/unavailable statuses.  The projection consumes the
 authoritative business registry and Phase B schema plan and does not reproduce
 the 191-field list.
+
+## FEISHU-004 Phase C2 pure existing-record reconciliation planning
+
+Phase C2 consumes one immutable `FeishuV2ExistingTableSnapshot` per canonical
+table.  Each snapshot carries the observed primary Text binding and already
+supplied typed `FeishuSyncRecord` objects; it does not parse raw HTTP
+responses.  The primary value is normalized first with the accepted shared
+Text normalizer.  Blank primary values are preserved and counted as
+`unmanaged_blank`; nonblank values outside the `ctta:v2:` namespace, including
+legacy `ctta:v1` values, are preserved and counted as `unmanaged_nonblank`.
+Only an exact current-table `ctta:v2` key is managed.  Invalid V2 namespace
+values and valid V2 keys for another canonical table fail with sanitized
+integrity errors.
+
+Managed records normalize every canonical Phase B non-primary field in schema
+order.  The existing FEISHU-003 normalizers remain authoritative: numeric
+strings such as `"1"` and `"1.50"` compare compatibly with canonical numbers,
+text response shapes remain supported, NULL stays NULL, and zero and false
+remain observed values.  Extra manual fields on an existing record are
+ignored.  A missing desired managed key produces a create action; one exact
+match with equal normalized fields is unchanged; and a differing canonical
+field produces an update action in desired-record order.  Update mappings
+contain only changed canonical fields in Phase B order, exclude
+`technical_key`, and retain an explicit `None` when a non-NULL observed value
+must be cleared.
+
+Current-table duplicate managed keys and stale managed records are counted and
+block the table under the exact `fail_before_write` policy.  The plan never
+deletes stale rows, and unmanaged rows remain outside managed accounting.
+`require_feishu_v2_reconciliation_safe_to_apply()` is a pure aggregate safety
+gate that rejects duplicate or stale blockers before any future write.  The
+complete plan accepts snapshots in any response order, emits the five table
+plans in canonical order, and reports deterministic desired/current/managed,
+unmanaged, duplicate, stale, create, update, unchanged, changed-field, and
+blocked-table counts.
+
+Phase C2 performs no payload serialization, network request, configuration or
+environment access, live record read, Feishu write, field creation, DuckDB or
+Parquet access, deletion, view/dashboard/card setup, or automation.  The next
+phase remains live field/record preflight followed by explicitly authorized
+synchronization; AUTOMATION-001 remains paused.
 
 ## 10. FEISHU-004 Phase A acceptance-correction freeze
 

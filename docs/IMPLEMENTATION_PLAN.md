@@ -129,7 +129,7 @@ decision Parquet. Business-facing metric wording for this issue is
 field. DECISION-001 is now marked completed and real-environment accepted at
 the recorded project boundary.
 
-### 8. FEISHU-004 - business tables, role views, and dashboards (completed Phase A/B; current Phase C1)
+### 8. FEISHU-004 - business tables, role views, and dashboards (completed Phase A/B; current Phase C2)
 
 Phase A is accepted and complete: it freezes the `FEISHU004_V1` business-
 delivery contract in
@@ -165,8 +165,23 @@ hex-sha256>` managed-key contract, compact JSON identity/list serialization,
 Theme Monthly History anchor-preserving exact left joins, 32 metric-definition
 rows, and four quality rows per supplied monthly total.  It has no
 configuration, environment/YAML/`.env`, network, live Feishu record or payload,
-reconciliation, DuckDB, or Parquet access.  Phase C2 remains the pure
-reconciliation stage.
+reconciliation, DuckDB, or Parquet access.  Phase C2 adds the pure
+five-table existing-record normalization and reconciliation boundary.  It
+consumes immutable snapshots of typed `FeishuSyncRecord` objects, classifies
+blank and nonblank unmanaged rows separately from exact current-table
+`ctta:v2` managed rows, reuses the FEISHU-003 Text/Number/date/date-time/
+checkbox normalization semantics, and emits deterministic create, update, and
+unchanged actions.  Numeric strings compare compatibly, missing values remain
+NULL, explicit `None` changes clear observed values, and extra manual fields
+are ignored.  Duplicate managed keys and stale managed rows block the exact
+`fail_before_write` safety gate; unmanaged rows remain preserved and no delete
+action exists.  Snapshot/record response order does not affect counts,
+canonical action order, or plan equality.
+
+Phase C2 performs no payload serialization, network, configuration,
+environment, live record read/write, field creation, DuckDB, Parquet, view,
+dashboard, card, deletion, or automation operation.  The next phase remains
+live field/record preflight followed by explicitly authorized synchronization.
 
 Live V2 authentication, synchronization, messaging, role-view or dashboard
 creation, option colors, interactive cards, record deletion, stale-record

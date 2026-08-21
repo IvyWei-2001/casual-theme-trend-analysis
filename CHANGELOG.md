@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Added FEISHU-004 Phase C2 pure five-table existing-record normalization and
+  reconciliation planning.  Immutable snapshots classify blank and nonblank
+  unmanaged rows separately from exact current-table `ctta:v2` managed rows,
+  reuse FEISHU-003 Text/Number/date/date-time/checkbox normalization and
+  numeric-string compatibility, and produce deterministic create, update, and
+  unchanged actions with explicit `None` clearing and no technical-key update.
+  Duplicate managed keys and stale managed records block the exact
+  `fail_before_write` safety gate; unmanaged rows are preserved and no delete
+  action exists.  The Phase C2 boundary performs no payload, network,
+  configuration, live record read/write, field creation, DuckDB, Parquet,
+  view, dashboard, card, deletion, or automation operation.  Live
+  field/record preflight and explicitly authorized synchronization remain next;
+  AUTOMATION-001 remains paused.
 - Added FEISHU-004 Phase C1 pure five-table business-record projection from an
   immutable typed source bundle.  The projection is registry/schema-plan driven,
   preserves NULL/zero/false semantics, emits deterministic `ctta:v2` managed
@@ -9,8 +22,8 @@
   emits 32 metric-definition rows plus four quality rows per monthly total.
   Phase C1 performs no configuration, environment/YAML/`.env`, network, live
   Feishu record or payload, reconciliation, DuckDB, or Parquet operation;
-  Phase C2 remains the pure reconciliation stage and AUTOMATION-001 remains
-  paused.
+  Phase C2 now provides the separate pure reconciliation boundary and
+  AUTOMATION-001 remains paused.
 - Added FEISHU-004 Phase A contract version `FEISHU004_V1`: five canonical
   presentation tables, four manual/deferred dashboard contracts, five role
   views, one reference-only monthly notification-card contract, future

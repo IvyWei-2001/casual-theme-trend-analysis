@@ -1,7 +1,7 @@
 # Current System
 
 This document records the audited state of the repository as of
-FEISHU-004 Phase C1.
+FEISHU-004 Phase C2.
 It distinguishes implemented and accepted technical behavior from the
 future V2 decision product. The descriptions below are based on the current
 merged implementation, not the original scaffold roadmap.
@@ -213,7 +213,7 @@ and real-environment accepted at the recorded project boundary. FEISHU-004
 live record delivery remains later work; Phase C2 is the pure reconciliation
 stage, and AUTOMATION-001 remains paused.
 
-## FEISHU-004 Phase A and Phase B accepted; Phase C1 local projection status
+## FEISHU-004 Phase A and Phase B accepted; Phase C1/C2 local status
 
 FEISHU-004 Phase A is accepted and complete.  It freezes contract version
 `FEISHU004_V1` in
@@ -264,8 +264,22 @@ compact JSON-array text; Theme Monthly History preserves every
 the metric/data-quality table emits 32 metric-definition rows and four quality
 rows per monthly total.  Phase C1 has no configuration, environment/YAML/`.env`,
 network, live Feishu, Feishu record/payload, reconciliation, DuckDB, or Parquet
-access.  Phase C2 remains the pure reconciliation stage, and AUTOMATION-001
-remains paused.
+access.  Phase C2 is also a pure local boundary: it normalizes supplied typed
+existing records, classifies blank/nonblank unmanaged rows versus exact
+current-table `ctta:v2` managed rows, and builds deterministic five-table
+create/update/unchanged plans.  The shared FEISHU-003 normalizers preserve
+numeric-string compatibility, NULL/zero/false semantics, and accepted Text
+response shapes.  Explicit `None` values remain update fields for clearing a
+non-NULL observed value; extra manual fields are ignored.  Duplicate managed
+keys and stale managed records use the exact `fail_before_write` policy and
+block the pure apply-safety gate, while unmanaged rows are preserved.
+
+Phase C2 accepts snapshots in any response order but emits canonical table and
+desired-action order.  It performs no configuration, environment/YAML/`.env`,
+network, live Feishu record read, payload serialization, write, field creation,
+DuckDB, Parquet, deletion, view, dashboard, card, or automation operation.
+The next phase remains live field/record preflight and explicitly authorized
+synchronization; AUTOMATION-001 remains paused.
 
 ## Confirmed metric terminology
 
@@ -284,9 +298,9 @@ backtesting.
 
 The following V2 capabilities are not yet implemented as live operations:
 
-- FEISHU-004 live Feishu record projection, reconciliation, table
-  synchronization, role views, and dashboards (the Phase A contract and Phase
-  C1 local projection are accepted; live setup remains manual/deferred);
+- FEISHU-004 live Feishu field/record preflight, table synchronization, role
+  views, and dashboards (the Phase A contract, Phase C1 projection, and Phase
+  C2 pure reconciliation are accepted; live setup remains manual/deferred);
 - the monthly notification-card implementation;
 - automation.
 
