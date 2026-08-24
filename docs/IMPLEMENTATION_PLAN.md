@@ -129,7 +129,7 @@ decision Parquet. Business-facing metric wording for this issue is
 field. DECISION-001 is now marked completed and real-environment accepted at
 the recorded project boundary.
 
-### 8. FEISHU-004 - business tables, role views, and dashboards (completed Phase A/B/C1/C2; current Phase D1)
+### 8. FEISHU-004 - business tables, role views, and dashboards (completed Phase A/B/C1/C2/D1/D2A; current deferred D2B/D3)
 
 Phase A is accepted and complete: it freezes the `FEISHU004_V1` business-
 delivery contract in
@@ -205,11 +205,24 @@ Raw snapshots, ThemeDimensionMonthlyMetric, metadata enrichment, decision
 expansion, recalculation, payloads, reconciliation plans, Feishu calls, and
 all database/Parquet/schema/file writes are excluded.  D1 validates typed
 identity/range/scope/cadence and anchor relationships, constructs one C1
-source bundle, and calls only the existing C1 builder and validator.  The
-next step is explicitly authorized live Feishu field/record read-only
-preflight; synchronization and AUTOMATION-001 remain paused.
+source bundle, and calls only the existing C1 builder and validator.  D1 is
+accepted and complete.
 
-Live V2 authentication, synchronization, messaging, role-view or dashboard
+Phase D2A is accepted and complete.  The
+`python -m src inspect-feishu-v2 --read-only` command uses the validated five
+V2 table targets in canonical order, builds the Phase B schema plan once,
+authenticates exactly once, and performs GET-only field and count-only record
+inspection for all five tables.  Existing primary Text fields are discovered
+from live metadata and are never created or renamed.  Missing or incompatible
+non-primary fields are reported without mutation.  The existing record reader
+discards cell values immediately, so D2A returns only sanitized field/schema
+counts, readiness states, record/page counts, primary-value presence counts,
+and operation state with zero writes.  It does not build reconciliation plans
+or write payloads.  D2B/D3 remain deferred until schema readiness and explicit
+managed-record acceptance; views, dashboards, cards, deletion, and
+AUTOMATION-001 remain paused.
+
+Live managed-record synchronization, messaging, role-view or dashboard
 creation, option colors, interactive cards, record deletion, stale-record
 deletion, and automation remain unimplemented.  The supplied
 daily-newgames-fetcher remains a reference implementation for delivery

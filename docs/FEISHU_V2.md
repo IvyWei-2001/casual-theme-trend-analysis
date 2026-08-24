@@ -4,11 +4,12 @@ Contract version: `FEISHU004_V1`
 
 Status: Phase A contract freeze accepted and complete; Phase B typed runtime
 configuration and pure schema planning are accepted and complete; Phase C1
-projection and Phase C2 existing-record reconciliation planning are accepted
-and complete.  This document and `src/feishu/business_contract.py` are the
-authoritative delivery contract.  The registry, schema plan, projection, and
-reconciliation plan are immutable and deterministic; no stage builds Feishu
-request payloads.
+projection, Phase C2 existing-record reconciliation planning, Phase D1
+stored-evidence loading, and Phase D2A live read-only field/record-count
+preflight are accepted and complete.  This document and
+`src/feishu/business_contract.py` are the authoritative delivery contract.
+The registry, schema plan, projection, reconciliation plan, and D2A result are
+immutable and deterministic; no stage builds Feishu request payloads.
 
 ## 1. Product and safety boundary
 
@@ -598,9 +599,38 @@ representative evidence.  D1 writes no DuckDB, schema, Parquet, file,
 payload, reconciliation, Feishu field, or Feishu record state.  Result
 representations expose only versions, month counts, source-family counts,
 five projected-table counts, total records, schema/verification state, and
-read-only state.  The next live step is an explicitly authorized read-only
-Feishu field/record preflight; no payload or synchronization operation is
-included, and AUTOMATION-001 remains paused.
+read-only state.  D1 is accepted and complete; the next live step is the
+explicitly authorized D2A read-only Feishu field/record-count preflight.  No
+payload or synchronization operation is included, and AUTOMATION-001 remains
+paused.
+
+## FEISHU-004 Phase D2A live read-only field and record-count preflight
+
+Phase D2A implements `python -m src inspect-feishu-v2 --read-only`.  It uses
+the validated `FeishuV2DeliveryConfig` table targets in Phase A order, builds
+the Phase B schema plan once, authenticates one Feishu client once, and
+performs one logical field-list GET and one logical record-list GET for each
+of the five canonical tables.  Pagination is handled by the existing client:
+only the authentication request is POST, all Bitable inspection operations
+are GET-only, and the workflow performs zero writes.
+
+For each table D2A discovers the existing primary field from the live field
+list and requires exactly one primary with Text API type `1`.  Its live name
+is retained only for the subsequent count-only record inspection; the primary
+is never created, renamed, or updated.  The live non-primary fields are
+compared with the Phase B table plan through the existing pure schema-plan
+helper.  Missing and incompatible fields are reported as counts without
+mutation, and the full missing list is not printed.
+
+The record reader discards cell values immediately.  No primary values,
+managed keys, themes, categories, record IDs, reconciliation plan, or
+record-write payload appears in the D2A result or normal summary.  Public
+output contains only canonical table keys, field/schema counts, primary and
+readiness states, record/page counts, primary-value presence counts, and
+sanitized operation state including `write_operations=0`.  Phase D2B/D3 may
+perform explicit managed-record normalization/reconciliation only after
+schema readiness is established.  Views, dashboards, cards, deletion, and
+AUTOMATION-001 remain paused or deferred.
 
 ## 10. FEISHU-004 Phase A acceptance-correction freeze
 

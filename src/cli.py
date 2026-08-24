@@ -8,6 +8,7 @@ import sys
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
+from time import perf_counter
 
 from pydantic import ValidationError
 
@@ -52,6 +53,8 @@ from .workflows import (
     DecideThemesRequest,
     DecisionThemesError,
     DeriveMonetizationRequest,
+    FeishuV2ReadOnlyPreflightError,
+    FeishuV2ReadOnlyPreflightRequest,
     HistoryInspectionRequest,
     InvalidMonthError,
     ModelThemesError,
@@ -72,12 +75,14 @@ from .workflows import (
     format_derive_monetization_summary,
     format_feishu_trend_sync_plan_only,
     format_feishu_trend_sync_summary,
+    format_feishu_v2_readonly_preflight_summary,
     format_history_inspection_plan,
     format_history_inspection_summary,
     format_model_themes_summary,
     format_score_themes_summary,
     inspect_history,
     model_themes,
+    run_feishu_v2_readonly_preflight,
     run_theme_decision_workflow,
     score_themes,
     sync_feishu_trends,
@@ -325,6 +330,16 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="print the read-only record plan without configuration or network access",
     )
+    inspect_v2_parser = subparsers.add_parser(
+        "inspect-feishu-v2",
+        help="inspect all FEISHU-004 V2 tables without writes",
+    )
+    inspect_v2_parser.add_argument(
+        "--read-only",
+        required=True,
+        action="store_true",
+        help="require the GET-only field and record-count preflight mode",
+    )
     provision_parser = subparsers.add_parser(
         "provision-feishu-schema",
         help="plan or provision the configured Feishu Bitable trend-score fields",
@@ -519,6 +534,37 @@ def main(argv: Sequence[str] | None = None) -> int:
     except Exception:
         _print_error("invalid local configuration")
         return 2
+
+    if args.command == "inspect-feishu-v2":
+        started_at = perf_counter()
+        try:
+            preflight_result = run_feishu_v2_readonly_preflight(
+                config,
+                request=FeishuV2ReadOnlyPreflightRequest(read_only=args.read_only),
+            )
+        except FeishuConfigurationError as error:
+            _print_error(str(error))
+            return 2
+        except FeishuV2ReadOnlyPreflightError as error:
+            _print_error(str(error))
+            return 4
+        except FeishuError as error:
+            _print_error(str(error))
+            return 3
+        except OSError:
+            _print_error("local FEISHU-004 V2 inspection operation failed")
+            return 4
+        except Exception:
+            _print_error("FEISHU-004 V2 read-only inspection failed")
+            return 4
+
+        print(
+            format_feishu_v2_readonly_preflight_summary(
+                preflight_result,
+                elapsed_seconds=perf_counter() - started_at,
+            )
+        )
+        return 0
 
     if args.command is None:
         LOGGER.info("bootstrap startup complete: %s", config.app_name)

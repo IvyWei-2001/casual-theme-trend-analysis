@@ -5,6 +5,12 @@ from __future__ import annotations
 import pytest
 
 from src.cli import main
+from src.config import AppConfig
+from src.feishu.business_contract import CANONICAL_BUSINESS_TABLES
+from src.workflows.feishu_v2_readonly_preflight import (
+    FeishuV2ReadOnlyPreflightResult,
+    FeishuV2TableReadOnlyPreflight,
+)
 
 
 def _block_disabled_boundaries(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -114,3 +120,114 @@ def test_plan_feishu_v2_output_is_deterministic(
 
     assert first.out == second.out
     assert first.err == second.err == ""
+
+
+def test_inspect_feishu_v2_requires_read_only_before_loading_configuration(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def fail(*args: object, **kwargs: object) -> object:
+        raise AssertionError("D2A parser boundary loaded configuration")
+
+    monkeypatch.setattr("src.cli.load_config", fail)
+    monkeypatch.setattr("src.cli.configure_logging", fail)
+
+    with pytest.raises(SystemExit) as error:
+        main(["inspect-feishu-v2"])
+    captured = capsys.readouterr()
+
+    assert error.value.code == 2
+    assert "the following arguments are required: --read-only" in captured.err
+    assert captured.out == ""
+
+
+def test_inspect_feishu_v2_has_no_apply_mode(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    def fail(*args: object, **kwargs: object) -> object:
+        raise AssertionError("D2A parser boundary loaded configuration")
+
+    monkeypatch.setattr("src.cli.load_config", fail)
+
+    with pytest.raises(SystemExit) as error:
+        main(["inspect-feishu-v2", "--read-only", "--apply"])
+    captured = capsys.readouterr()
+
+    assert error.value.code == 2
+    assert "unrecognized arguments: --apply" in captured.err
+    assert captured.out == ""
+
+
+def _synthetic_d2a_result() -> FeishuV2ReadOnlyPreflightResult:
+    tables = tuple(
+        FeishuV2TableReadOnlyPreflight(
+            table_key=table_key,
+            live_field_count=4,
+            desired_non_primary_field_count=3,
+            compatible_existing_count=3,
+            missing_field_count=0,
+            incompatible_field_count=0,
+            primary_text_binding_valid=True,
+            provisioning_required=False,
+            schema_complete_and_compatible=True,
+            record_page_count=1,
+            record_count=2,
+            records_with_primary_value=1,
+            records_without_primary_value=1,
+            observed_field_name_count=2,
+        )
+        for table_key, _table_name in CANONICAL_BUSINESS_TABLES
+    )
+    return FeishuV2ReadOnlyPreflightResult(
+        contract_version="FEISHU004_V1",
+        table_count=5,
+        total_live_field_count=20,
+        total_desired_non_primary_field_count=15,
+        total_compatible_count=15,
+        total_missing_count=0,
+        total_incompatible_count=0,
+        total_record_count=10,
+        total_records_with_primary_values=5,
+        total_records_without_primary_values=5,
+        primary_invalid_table_count=0,
+        provisioning_required_table_count=0,
+        schema_ready_table_count=5,
+        tables=tables,
+        authenticated=True,
+        network_accessed=True,
+        write_operations=0,
+    )
+
+
+def test_inspect_feishu_v2_success_output_is_sanitized_and_canonical(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    result = _synthetic_d2a_result()
+    monkeypatch.setattr("src.cli.load_config", lambda: AppConfig())
+    monkeypatch.setattr("src.cli.configure_logging", lambda level: None)
+    monkeypatch.setattr(
+        "src.cli.run_feishu_v2_readonly_preflight",
+        lambda config, request: result,
+    )
+
+    assert main(["inspect-feishu-v2", "--read-only"]) == 0
+    captured = capsys.readouterr()
+
+    assert captured.err == ""
+    assert "mode=read-only" in captured.out
+    assert "contract_version=FEISHU004_V1" in captured.out
+    assert "write_operations=0" in captured.out
+    for table_key, _table_name in CANONICAL_BUSINESS_TABLES:
+        assert f"table_key={table_key}" in captured.out
+    for private_value in (
+        "tbl_",
+        "app_token",
+        "secret",
+        "d2a_private_record",
+        "primary_value_private",
+        "https://",
+        "ctta:v2",
+    ):
+        assert private_value not in captured.out

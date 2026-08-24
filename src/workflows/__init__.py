@@ -39,6 +39,14 @@ from .feishu_v2_projection import (
     format_feishu_v2_stored_projection_summary,
     run_feishu_v2_stored_projection_workflow,
 )
+from .feishu_v2_readonly_preflight import (
+    FeishuV2ReadOnlyPreflightError,
+    FeishuV2ReadOnlyPreflightRequest,
+    FeishuV2ReadOnlyPreflightResult,
+    FeishuV2TableReadOnlyPreflight,
+    format_feishu_v2_readonly_preflight_summary,
+    run_feishu_v2_readonly_preflight,
+)
 from .history_inspection import (
     HistoryInspectionRequest,
     HistoryInspectionSummary,
@@ -124,6 +132,10 @@ __all__ = [
     "FeishuV2StoredProjectionResult",
     "FeishuV2StoredProjectionWorkflowError",
     "FeishuV2StoredSourceCounts",
+    "FeishuV2ReadOnlyPreflightError",
+    "FeishuV2ReadOnlyPreflightRequest",
+    "FeishuV2ReadOnlyPreflightResult",
+    "FeishuV2TableReadOnlyPreflight",
     "app_metadata_row_to_sensor_tower_metadata",
     "aggregate_themes",
     "backtest_themes",
@@ -148,6 +160,8 @@ __all__ = [
     "score_themes",
     "run_theme_decision_workflow",
     "run_feishu_v2_stored_projection_workflow",
+    "format_feishu_v2_readonly_preflight_summary",
+    "run_feishu_v2_readonly_preflight",
     "format_feishu_trend_sync_plan_only",
     "format_feishu_trend_sync_summary",
     "sync_feishu_trends",

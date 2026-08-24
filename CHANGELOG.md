@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Added FEISHU-004 Phase D2A live five-table read-only Feishu preflight.
+  `python -m src inspect-feishu-v2 --read-only` uses one shared tenant-token
+  authentication and GET-only paginated field and count-only record reads in
+  canonical table order.  It discovers, but never creates or renames, the
+  existing primary Text field; compares non-primary fields with the Phase B
+  plan; reports missing/incompatible counts without mutation; and discards
+  cell values immediately.  No reconciliation plan or write payload is built,
+  write operations remain zero, D2B/D3 remain deferred, and AUTOMATION-001
+  remains paused.
 - Added FEISHU-004 Phase D1 read-only stored-evidence loading and five-table
   projection workflow.  The explicit scope/month request reuses completed
   natural-month validation, supports a deterministic access-free plan-only
