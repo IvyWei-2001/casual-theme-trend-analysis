@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from calendar import monthrange
 from dataclasses import replace
 from datetime import UTC, date, datetime
@@ -13,8 +14,12 @@ import pytest
 
 import src.workflows.feishu_v2_projection as workflow_module
 from src.analysis.models import MonthlyMarketTotal, ThemeMonthlyMetric
+from src.analysis.monetization_models import (
+    ThemeMonetizationObservabilityMetric,
+    build_app_monetization_profiles,
+)
 from src.analysis.opportunity_models import ThemeRepresentativeGame
-from src.storage import DuckDBRepository
+from src.storage import DuckDBRepository, MarketSnapshotRow
 from src.workflows.errors import WorkflowError
 from src.workflows.feishu_v2_projection import (
     FeishuV2StoredProjectionRequest,
@@ -118,6 +123,92 @@ def _representative(month: str) -> ThemeRepresentativeGame:
     )
 
 
+def _monetization(
+    month: str,
+    *,
+    scope_name: str = SCOPE,
+) -> ThemeMonetizationObservabilityMetric:
+    period_start, period_end = _period(month)
+    return ThemeMonetizationObservabilityMetric(
+        scope_name=scope_name,
+        cadence="monthly",
+        period_start=period_start,
+        period_end=period_end,
+        game_theme="Theme",
+        monetization_policy_version="MONETIZATION001_OBSERVABLE_REVENUE_PROXY_V1",
+        product_count=2,
+        observable_revenue_usd_coverage_count=2,
+        observable_revenue_usd_coverage_ratio=1.0,
+        observable_revenue_usd_sum=20.0,
+        iaa_candidate_product_count=1,
+        iaa_candidate_product_share=0.5,
+        iap_or_hybrid_candidate_product_count=1,
+        iap_or_hybrid_candidate_product_share=0.5,
+        unknown_product_count=0,
+        unknown_product_share=0.0,
+        downloads_coverage_count=2,
+        downloads_coverage_ratio=1.0,
+        downloads_sum=10.0,
+        iaa_candidate_downloads_sum=5.0,
+        iaa_candidate_downloads_share=0.5,
+        iap_or_hybrid_candidate_downloads_sum=5.0,
+        iap_or_hybrid_candidate_downloads_share=0.5,
+        unknown_downloads_sum=0.0,
+        unknown_downloads_share=0.0,
+        calculated_at=CALCULATED_AT,
+    )
+
+
+def _snapshot(month: str, source_app_id: str, rank_position: int) -> MarketSnapshotRow:
+    period_start, period_end = _period(month)
+    return MarketSnapshotRow(
+        scope_name=SCOPE,
+        cadence="monthly",
+        period_start=period_start,
+        period_end=period_end,
+        rank_position=rank_position,
+        source_app_id=source_app_id,
+        unified_app_id=f"unified-{source_app_id}",
+        scope_country="WW",
+        device_type="total",
+        category=7012,
+        data_model="DM_2025_Q2",
+        source_date=datetime(period_start.year, period_start.month, 15, tzinfo=UTC),
+        source_country=None,
+        current_units_value=None,
+        units_absolute=10.0,
+        comparison_units_value=None,
+        units_delta=None,
+        units_transformed_delta=None,
+        current_revenue_value=None,
+        revenue_absolute=20.0,
+        comparison_revenue_value=None,
+        revenue_delta=None,
+        revenue_transformed_delta=None,
+        absolute=None,
+        delta=None,
+        transformed_delta=None,
+        game_theme="Theme",
+        game_genre="Puzzle",
+        game_subgenre=None,
+        game_product_model="context",
+        game_art_style=None,
+        game_setting=None,
+        earliest_release_date=None,
+        release_date_ww=None,
+        publisher_country=None,
+        most_popular_country_by_revenue=None,
+        is_unified_source_value=None,
+        collected_at=CALCULATED_AT,
+    )
+
+
+def _nonmonthly_monetization() -> ThemeMonetizationObservabilityMetric:
+    row = _monetization("2026-06")
+    object.__setattr__(row, "cadence", "weekly")
+    return row
+
+
 SOURCE_FIELDS = (
     "monthly_market_totals",
     "theme_monthly_metrics",
@@ -179,7 +270,13 @@ class FakeRepository:
         return self._get("get_theme_trend_scores", **kwargs)
 
     def get_theme_monetization_observability_metrics(self, **kwargs: object) -> list[Any]:
-        return self._get("get_theme_monetization_observability_metrics", **kwargs)
+        self.calls.append(("get_theme_monetization_observability_metrics", kwargs))
+        if (
+            kwargs.get("period_start") is not None
+            or kwargs.get("period_end") is not None
+        ):
+            return []
+        return list(self.rows.get("theme_monetization_observability_metrics", ()))
 
     def get_theme_decision_summaries(self, **kwargs: object) -> list[Any]:
         return self._get("get_theme_decision_summaries", **kwargs)
@@ -207,11 +304,13 @@ def _rows(
     *,
     totals: tuple[MonthlyMarketTotal, ...] = (),
     metrics: tuple[ThemeMonthlyMetric, ...] = (),
+    monetization: tuple[object, ...] = (),
     representatives: tuple[ThemeRepresentativeGame, ...] = (),
 ) -> dict[str, tuple[object, ...]]:
     values = {field_name: () for field_name in SOURCE_FIELDS}
     values["monthly_market_totals"] = totals
     values["theme_monthly_metrics"] = metrics
+    values["theme_monetization_observability_metrics"] = monetization
     values["theme_representative_games"] = representatives
     return values
 
@@ -314,6 +413,11 @@ def test_stored_loading_uses_exact_thirteen_families_and_delegates_to_c1(
         totals=(_total("2026-06"), _total("2026-07")),
         metrics=(_metric("2026-06"), _metric("2026-07")),
         representatives=(_representative("2026-06"), _representative("2026-07")),
+        monetization=(
+            _monetization("2026-06"),
+            _monetization("2026-07"),
+            _monetization("2026-05"),
+        ),
     )
     repository = FakeRepository(rows)
     captured: list[object] = []
@@ -337,9 +441,27 @@ def test_stored_loading_uses_exact_thirteen_families_and_delegates_to_c1(
     assert len(captured) == 1
     assert result.source_counts.monthly_market_totals == 2
     assert result.source_counts.theme_monthly_metrics == 2
+    assert result.source_counts.theme_monetization_observability_metrics == 2
     assert result.source_counts.theme_representative_games == 2
     assert result.projected_table_counts.theme_monthly_history == 2
     assert result.projected_table_counts.metric_definitions_data_quality == 40
+    assert result.projection is not None
+    history = next(
+        table for table in result.projection.tables if table.table_key == "theme_monthly_history"
+    )
+    statuses = [record.fields["monetization_observability_status"] for record in history.records]
+    assert all(status is not None for status in statuses)
+    assert [json.loads(status)["product_count"] for status in statuses] == [2, 2]
+    monetization_calls = [
+        kwargs
+        for name, kwargs in repository.calls
+        if name == "get_theme_monetization_observability_metrics"
+    ]
+    assert len(monetization_calls) == 1
+    assert monetization_calls[0]["scope_name"] == SCOPE
+    assert monetization_calls[0]["cadence"] == "monthly"
+    assert monetization_calls[0].get("period_start") is None
+    assert monetization_calls[0].get("period_end") is None
     reader_names = [name for name, _kwargs in repository.calls]
     assert reader_names[:2] == ["verify_read_only_schema", "get_schema_version"]
     assert reader_names[2:] == [
@@ -379,8 +501,110 @@ def test_stored_loading_is_order_independent_and_preserves_optional_absence(tmp_
     assert first.source_counts.theme_market_structure_metrics == 0
     assert first.source_counts.theme_model_summaries == 0
     assert first.projection is not None
+    history = next(
+        table for table in first.projection.tables if table.table_key == "theme_monthly_history"
+    )
+    assert all(
+        record.fields["monetization_observability_status"] is None
+        for record in history.records
+    )
     assert "source_identity" not in repr(first)
     assert "Theme" not in repr(first)
+
+
+def test_monetization_history_population_order_is_deterministic(tmp_path: Path) -> None:
+    path = _prepare_path(tmp_path)
+    request = replace(
+        _request(path),
+        history_start_month="2026-06",
+        history_end_month="2026-07",
+    )
+    forward = _rows(
+        totals=(_total("2026-06"), _total("2026-07")),
+        metrics=(_metric("2026-06"), _metric("2026-07")),
+        monetization=(
+            _monetization("2026-06"),
+            _monetization("2026-07"),
+            _monetization("2026-05"),
+        ),
+    )
+    shuffled = _rows(
+        totals=(_total("2026-07"), _total("2026-06")),
+        metrics=(_metric("2026-07"), _metric("2026-06")),
+        monetization=(
+            _monetization("2026-05"),
+            _monetization("2026-07"),
+            _monetization("2026-06"),
+        ),
+    )
+
+    first = run_feishu_v2_stored_projection_workflow(
+        request,
+        current_utc=CURRENT_UTC,
+        repository=FakeRepository(forward),
+    )
+    second = run_feishu_v2_stored_projection_workflow(
+        request,
+        current_utc=CURRENT_UTC,
+        repository=FakeRepository(shuffled),
+    )
+
+    assert first == second
+    assert first.source_counts.theme_monetization_observability_metrics == 2
+
+
+@pytest.mark.parametrize(
+    "invalid_row",
+    [
+        pytest.param(
+            _monetization("2026-06", scope_name="other_scope"),
+            id="wrong_scope",
+        ),
+        pytest.param(_nonmonthly_monetization(), id="non_monthly"),
+        pytest.param(object(), id="unexpected_model"),
+    ],
+)
+def test_monetization_history_rejects_invalid_population_rows(
+    tmp_path: Path,
+    invalid_row: object,
+) -> None:
+    request = replace(
+        _request(_prepare_path(tmp_path)),
+        history_start_month="2026-06",
+        history_end_month="2026-07",
+    )
+    with pytest.raises(FeishuV2StoredProjectionWorkflowError):
+        run_feishu_v2_stored_projection_workflow(
+            request,
+            current_utc=CURRENT_UTC,
+            repository=FakeRepository(
+                _rows(
+                    totals=(_total("2026-06"), _total("2026-07")),
+                    metrics=(_metric("2026-06"), _metric("2026-07")),
+                    monetization=(invalid_row,),
+                )
+            ),
+        )
+
+
+def test_monetization_history_rejects_duplicate_selected_identity(tmp_path: Path) -> None:
+    request = replace(
+        _request(_prepare_path(tmp_path)),
+        history_start_month="2026-06",
+        history_end_month="2026-07",
+    )
+    with pytest.raises(FeishuV2StoredProjectionWorkflowError):
+        run_feishu_v2_stored_projection_workflow(
+            request,
+            current_utc=CURRENT_UTC,
+            repository=FakeRepository(
+                _rows(
+                    totals=(_total("2026-06"), _total("2026-07")),
+                    metrics=(_metric("2026-06"), _metric("2026-07")),
+                    monetization=(_monetization("2026-06"), _monetization("2026-06")),
+                )
+            ),
+        )
 
 
 def test_stored_loading_rejects_scope_duplicate_and_anchor_mismatch(tmp_path: Path) -> None:
@@ -443,13 +667,32 @@ def test_temp_schema_v9_run_is_read_only_and_leaves_store_unchanged(tmp_path: Pa
     writer = DuckDBRepository(path)
     writer.open()
     writer.initialize_schema()
+    months = ("2026-06", "2026-07")
+    writer.replace_theme_monthly_range(
+        [_total(month) for month in months],
+        [_metric(month) for month in months],
+    )
+    for month in months:
+        snapshots = (
+            _snapshot(month, "source-1", 1),
+            _snapshot(month, "source-2", 2),
+        )
+        writer.replace_market_snapshot_and_monetization_period(
+            snapshots,
+            build_app_monetization_profiles(snapshots, calculated_at=CALCULATED_AT),
+            [_monetization(month)],
+        )
     writer.close()
     before = (path.stat().st_size, hashlib.sha256(path.read_bytes()).hexdigest())
     wal_path = Path(f"{path}.wal")
     assert not wal_path.exists()
 
     result = run_feishu_v2_stored_projection_workflow(
-        replace(_request(path), history_start_month="2026-07"),
+        replace(
+            _request(path),
+            history_start_month="2026-06",
+            history_end_month="2026-07",
+        ),
         current_utc=CURRENT_UTC,
     )
 
@@ -457,5 +700,16 @@ def test_temp_schema_v9_run_is_read_only_and_leaves_store_unchanged(tmp_path: Pa
     assert result.schema_version == 9
     assert result.verification_state == "passed"
     assert result.read_only_state == "verified"
+    assert result.source_counts.theme_monetization_observability_metrics == 2
+    assert result.projected_table_counts.theme_monthly_history == 2
+    assert result.projection is not None
+    history = next(
+        table for table in result.projection.tables if table.table_key == "theme_monthly_history"
+    )
+    assert all(
+        record.fields["monetization_observability_status"] is not None
+        for record in history.records
+    )
     assert before == after
     assert not wal_path.exists()
+    assert not list(tmp_path.glob("*.parquet"))

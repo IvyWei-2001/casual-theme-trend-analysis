@@ -822,13 +822,12 @@ def _load_sources(
             repository.get_theme_monetization_observability_metrics(
                 scope_name=request.scope_name,
                 cadence="monthly",
-                period_start=history_start.period_start,
-                period_end=history_end.period_end,
             ),
             ThemeMonetizationObservabilityMetric,
             _theme_identity,
             scope_name=request.scope_name,
             periods=month_range.periods,
+            allow_out_of_range=True,
         )
         theme_decision_summaries = _load_family(
             repository.get_theme_decision_summaries(
@@ -936,6 +935,7 @@ def _load_family[StoredRow](
     *,
     scope_name: str,
     periods: Sequence[MonthlyPeriod],
+    allow_out_of_range: bool = False,
 ) -> tuple[StoredRow, ...]:
     if isinstance(raw_rows, (str, bytes)) or not isinstance(raw_rows, Sequence):
         raise FeishuV2StoredProjectionWorkflowError(
@@ -952,11 +952,13 @@ def _load_family[StoredRow](
                 "stored projection typed reader returned an unexpected model"
             )
         period_identity = _period_identity(row)
-        if (
-            period_identity[0] != scope_name
-            or period_identity[1] != "monthly"
-            or (period_identity[2], period_identity[3]) not in expected_periods
-        ):
+        if period_identity[0] != scope_name or period_identity[1] != "monthly":
+            raise FeishuV2StoredProjectionWorkflowError(
+                "stored projection source row is outside the requested monthly scope"
+            )
+        if (period_identity[2], period_identity[3]) not in expected_periods:
+            if allow_out_of_range:
+                continue
             raise FeishuV2StoredProjectionWorkflowError(
                 "stored projection source row is outside the requested monthly scope"
             )
