@@ -86,6 +86,8 @@ from .workflows import (
     run_theme_decision_workflow,
     score_themes,
     sync_feishu_trends,
+    validate_feishu_v2_readonly_preflight_request,
+    validate_feishu_v2_readonly_preflight_result,
 )
 
 LOGGER = logging.getLogger(__name__)
@@ -538,9 +540,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "inspect-feishu-v2":
         started_at = perf_counter()
         try:
+            preflight_request = FeishuV2ReadOnlyPreflightRequest(
+                read_only=args.read_only
+            )
+            validate_feishu_v2_readonly_preflight_request(preflight_request)
             preflight_result = run_feishu_v2_readonly_preflight(
                 config,
-                request=FeishuV2ReadOnlyPreflightRequest(read_only=args.read_only),
+                request=preflight_request,
+            )
+            validate_feishu_v2_readonly_preflight_result(preflight_result)
+            preflight_summary = format_feishu_v2_readonly_preflight_summary(
+                preflight_result,
+                elapsed_seconds=perf_counter() - started_at,
             )
         except FeishuConfigurationError as error:
             _print_error(str(error))
@@ -558,13 +569,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             _print_error("FEISHU-004 V2 read-only inspection failed")
             return 4
 
-        print(
-            format_feishu_v2_readonly_preflight_summary(
-                preflight_result,
-                elapsed_seconds=perf_counter() - started_at,
-            )
-        )
-        return 0
+        print(preflight_summary)
+        return 4 if preflight_result.has_blockers else 0
 
     if args.command is None:
         LOGGER.info("bootstrap startup complete: %s", config.app_name)

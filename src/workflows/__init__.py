@@ -46,6 +46,9 @@ from .feishu_v2_readonly_preflight import (
     FeishuV2TableReadOnlyPreflight,
     format_feishu_v2_readonly_preflight_summary,
     run_feishu_v2_readonly_preflight,
+    validate_feishu_v2_readonly_preflight_request,
+    validate_feishu_v2_readonly_preflight_result,
+    validate_feishu_v2_table_readonly_preflight,
 )
 from .history_inspection import (
     HistoryInspectionRequest,
@@ -162,6 +165,9 @@ __all__ = [
     "run_feishu_v2_stored_projection_workflow",
     "format_feishu_v2_readonly_preflight_summary",
     "run_feishu_v2_readonly_preflight",
+    "validate_feishu_v2_readonly_preflight_request",
+    "validate_feishu_v2_readonly_preflight_result",
+    "validate_feishu_v2_table_readonly_preflight",
     "format_feishu_trend_sync_plan_only",
     "format_feishu_trend_sync_summary",
     "sync_feishu_trends",

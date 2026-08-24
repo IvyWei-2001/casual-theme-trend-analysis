@@ -159,40 +159,60 @@ def test_inspect_feishu_v2_has_no_apply_mode(
     assert captured.out == ""
 
 
-def _synthetic_d2a_result() -> FeishuV2ReadOnlyPreflightResult:
+def _synthetic_d2a_result(
+    *,
+    missing_index: int | None = None,
+    incompatible_index: int | None = None,
+) -> FeishuV2ReadOnlyPreflightResult:
     tables = tuple(
         FeishuV2TableReadOnlyPreflight(
             table_key=table_key,
-            live_field_count=4,
+            live_field_count=(3 if index == missing_index else 4),
             desired_non_primary_field_count=3,
-            compatible_existing_count=3,
-            missing_field_count=0,
-            incompatible_field_count=0,
+            compatible_existing_count=(
+                2 if index in {missing_index, incompatible_index} else 3
+            ),
+            missing_field_count=(1 if index == missing_index else 0),
+            incompatible_field_count=(1 if index == incompatible_index else 0),
             primary_text_binding_valid=True,
-            provisioning_required=False,
-            schema_complete_and_compatible=True,
+            provisioning_required=index == missing_index,
+            schema_complete_and_compatible=(
+                index != missing_index and index != incompatible_index
+            ),
             record_page_count=1,
             record_count=2,
             records_with_primary_value=1,
             records_without_primary_value=1,
             observed_field_name_count=2,
         )
-        for table_key, _table_name in CANONICAL_BUSINESS_TABLES
+        for index, (table_key, _table_name) in enumerate(CANONICAL_BUSINESS_TABLES)
     )
     return FeishuV2ReadOnlyPreflightResult(
         contract_version="FEISHU004_V1",
         table_count=5,
-        total_live_field_count=20,
-        total_desired_non_primary_field_count=15,
-        total_compatible_count=15,
-        total_missing_count=0,
-        total_incompatible_count=0,
-        total_record_count=10,
-        total_records_with_primary_values=5,
-        total_records_without_primary_values=5,
+        total_live_field_count=sum(table.live_field_count for table in tables),
+        total_desired_non_primary_field_count=sum(
+            table.desired_non_primary_field_count for table in tables
+        ),
+        total_compatible_count=sum(table.compatible_existing_count for table in tables),
+        total_missing_count=sum(table.missing_field_count for table in tables),
+        total_incompatible_count=sum(
+            table.incompatible_field_count for table in tables
+        ),
+        total_record_count=sum(table.record_count for table in tables),
+        total_records_with_primary_values=sum(
+            table.records_with_primary_value for table in tables
+        ),
+        total_records_without_primary_values=sum(
+            table.records_without_primary_value for table in tables
+        ),
         primary_invalid_table_count=0,
-        provisioning_required_table_count=0,
-        schema_ready_table_count=5,
+        provisioning_required_table_count=sum(
+            table.provisioning_required for table in tables
+        ),
+        schema_ready_table_count=sum(
+            table.schema_complete_and_compatible for table in tables
+        ),
         tables=tables,
         authenticated=True,
         network_accessed=True,
@@ -219,6 +239,9 @@ def test_inspect_feishu_v2_success_output_is_sanitized_and_canonical(
     assert "mode=read-only" in captured.out
     assert "contract_version=FEISHU004_V1" in captured.out
     assert "write_operations=0" in captured.out
+    assert "blocked_table_count=0" in captured.out
+    assert "blocker_codes=none" in captured.out
+    assert "safe_for_provisioning=true" in captured.out
     for table_key, _table_name in CANONICAL_BUSINESS_TABLES:
         assert f"table_key={table_key}" in captured.out
     for private_value in (
@@ -231,3 +254,49 @@ def test_inspect_feishu_v2_success_output_is_sanitized_and_canonical(
         "ctta:v2",
     ):
         assert private_value not in captured.out
+
+
+def test_inspect_feishu_v2_missing_fields_are_safe_and_exit_zero(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    result = _synthetic_d2a_result(missing_index=0)
+    monkeypatch.setattr("src.cli.load_config", lambda: AppConfig())
+    monkeypatch.setattr("src.cli.configure_logging", lambda level: None)
+    monkeypatch.setattr(
+        "src.cli.run_feishu_v2_readonly_preflight",
+        lambda config, request: result,
+    )
+
+    assert main(["inspect-feishu-v2", "--read-only"]) == 0
+    captured = capsys.readouterr()
+
+    assert captured.err == ""
+    assert "total_missing_count=1" in captured.out
+    assert "blocked_table_count=0" in captured.out
+    assert "blocker_codes=none" in captured.out
+    assert "safe_for_provisioning=true" in captured.out
+
+
+def test_inspect_feishu_v2_incompatible_schema_prints_counts_and_exits_nonzero(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    result = _synthetic_d2a_result(incompatible_index=1)
+    monkeypatch.setattr("src.cli.load_config", lambda: AppConfig())
+    monkeypatch.setattr("src.cli.configure_logging", lambda level: None)
+    monkeypatch.setattr(
+        "src.cli.run_feishu_v2_readonly_preflight",
+        lambda config, request: result,
+    )
+
+    assert main(["inspect-feishu-v2", "--read-only"]) == 4
+    captured = capsys.readouterr()
+
+    assert captured.err == ""
+    assert "total_incompatible_count=1" in captured.out
+    assert "blocked_table_count=1" in captured.out
+    assert "blocker_codes=incompatible_existing_fields" in captured.out
+    assert "safe_for_provisioning=false" in captured.out
+    assert "tbl_" not in captured.out
+    assert "d2a_private" not in captured.out

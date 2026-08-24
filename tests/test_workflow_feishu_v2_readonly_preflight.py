@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib
 from collections.abc import Mapping
+from dataclasses import replace
 from typing import Any
 
 import httpx
@@ -20,8 +21,13 @@ from src.feishu.errors import (
 from src.workflows.feishu_v2_readonly_preflight import (
     FeishuV2ReadOnlyPreflightError,
     FeishuV2ReadOnlyPreflightRequest,
+    FeishuV2ReadOnlyPreflightResult,
+    FeishuV2TableReadOnlyPreflight,
     format_feishu_v2_readonly_preflight_summary,
     run_feishu_v2_readonly_preflight,
+    validate_feishu_v2_readonly_preflight_request,
+    validate_feishu_v2_readonly_preflight_result,
+    validate_feishu_v2_table_readonly_preflight,
 )
 
 APP_ID = "d2a_private_app_id"
@@ -451,3 +457,181 @@ def test_workflow_uses_only_the_shared_v2_builder_for_raw_config_values(
         ("representative_game_evidence", "representative_game_table_id"),
         ("metric_definitions_data_quality", "metric_data_quality_table_id"),
     )
+
+
+def _valid_public_table(table_key: str = CANONICAL_KEYS[0]) -> FeishuV2TableReadOnlyPreflight:
+    return FeishuV2TableReadOnlyPreflight(
+        table_key=table_key,
+        live_field_count=4,
+        desired_non_primary_field_count=3,
+        compatible_existing_count=3,
+        missing_field_count=0,
+        incompatible_field_count=0,
+        primary_text_binding_valid=True,
+        provisioning_required=False,
+        schema_complete_and_compatible=True,
+        record_page_count=1,
+        record_count=2,
+        records_with_primary_value=1,
+        records_without_primary_value=1,
+        observed_field_name_count=2,
+    )
+
+
+def _valid_public_result() -> FeishuV2ReadOnlyPreflightResult:
+    tables = tuple(_valid_public_table(key) for key in CANONICAL_KEYS)
+    return FeishuV2ReadOnlyPreflightResult(
+        contract_version="FEISHU004_V1",
+        table_count=5,
+        total_live_field_count=20,
+        total_desired_non_primary_field_count=15,
+        total_compatible_count=15,
+        total_missing_count=0,
+        total_incompatible_count=0,
+        total_record_count=10,
+        total_records_with_primary_values=5,
+        total_records_without_primary_values=5,
+        primary_invalid_table_count=0,
+        provisioning_required_table_count=0,
+        schema_ready_table_count=5,
+        tables=tables,
+        authenticated=True,
+        network_accessed=True,
+        write_operations=0,
+    )
+
+
+def test_public_request_validator_rejects_forged_non_read_only_state() -> None:
+    request = FeishuV2ReadOnlyPreflightRequest()
+    object.__setattr__(request, "read_only", False)
+
+    with pytest.raises(FeishuV2ReadOnlyPreflightError) as error:
+        validate_feishu_v2_readonly_preflight_request(request)
+    assert "False" not in repr(error.value)
+    assert "False" not in str(error.value)
+
+
+@pytest.mark.parametrize(
+    ("field_name", "value"),
+    [
+        ("table_key", "tbl_public_result_sentinel"),
+        ("live_field_count", -1),
+        ("live_field_count", True),
+        ("desired_non_primary_field_count", 4),
+        ("records_with_primary_value", 3),
+        ("provisioning_required", True),
+        ("schema_complete_and_compatible", False),
+    ],
+)
+def test_public_table_validator_rejects_inconsistent_or_sensitive_values(
+    field_name: str,
+    value: object,
+) -> None:
+    table = _valid_public_table()
+
+    with pytest.raises(FeishuV2ReadOnlyPreflightError) as error:
+        replace(table, **{field_name: value})
+    assert "tbl_public_result_sentinel" not in str(error.value)
+    assert "tbl_public_result_sentinel" not in repr(error.value)
+
+
+def test_forged_table_key_is_hidden_by_repr_and_rejected_by_validator() -> None:
+    table = _valid_public_table()
+    object.__setattr__(table, "table_key", TABLE_IDS["theme_decision_overview"])
+
+    assert TABLE_IDS["theme_decision_overview"] not in repr(table)
+    with pytest.raises(FeishuV2ReadOnlyPreflightError) as error:
+        validate_feishu_v2_table_readonly_preflight(table)
+    assert TABLE_IDS["theme_decision_overview"] not in str(error.value)
+    assert TABLE_IDS["theme_decision_overview"] not in repr(error.value)
+
+
+def test_table_blocker_properties_distinguish_missing_and_incompatible_fields() -> None:
+    missing = replace(
+        _valid_public_table(),
+        live_field_count=3,
+        compatible_existing_count=2,
+        missing_field_count=1,
+        schema_complete_and_compatible=False,
+        provisioning_required=True,
+    )
+    incompatible = replace(
+        _valid_public_table(),
+        compatible_existing_count=2,
+        incompatible_field_count=1,
+        schema_complete_and_compatible=False,
+    )
+
+    assert missing.blocker_codes == ()
+    assert missing.has_blockers is False
+    assert missing.safe_for_provisioning is True
+    assert incompatible.blocker_codes == ("incompatible_existing_fields",)
+    assert incompatible.has_blockers is True
+    assert incompatible.safe_for_provisioning is False
+
+
+def test_public_aggregate_validator_rejects_mismatches_order_and_writes() -> None:
+    result = _valid_public_result()
+    assert validate_feishu_v2_readonly_preflight_result(result) is result
+
+    with pytest.raises(FeishuV2ReadOnlyPreflightError):
+        replace(result, total_record_count=9)
+    with pytest.raises(FeishuV2ReadOnlyPreflightError):
+        replace(result, tables=tuple(reversed(result.tables)))
+    with pytest.raises(FeishuV2ReadOnlyPreflightError):
+        replace(result, write_operations=1)
+
+
+def test_forged_aggregate_is_rejected_before_formatting_and_repr_is_sanitized() -> None:
+    result = _valid_public_result()
+    object.__setattr__(result, "contract_version", APP_TOKEN)
+
+    assert APP_TOKEN not in repr(result)
+    with pytest.raises(FeishuV2ReadOnlyPreflightError) as error:
+        format_feishu_v2_readonly_preflight_summary(result)
+    assert APP_TOKEN not in str(error.value)
+    assert APP_TOKEN not in repr(error.value)
+
+
+def test_aggregate_blocker_properties_have_stable_union_and_safe_missing_state() -> None:
+    missing_tables = list(_valid_public_result().tables)
+    missing_tables[0] = replace(
+        missing_tables[0],
+        live_field_count=3,
+        compatible_existing_count=2,
+        missing_field_count=1,
+        provisioning_required=True,
+        schema_complete_and_compatible=False,
+    )
+    missing_result = replace(
+        _valid_public_result(),
+        total_live_field_count=19,
+        total_compatible_count=14,
+        total_missing_count=1,
+        provisioning_required_table_count=1,
+        schema_ready_table_count=4,
+        tables=tuple(missing_tables),
+    )
+    incompatible_tables = list(_valid_public_result().tables)
+    incompatible_tables[1] = replace(
+        incompatible_tables[1],
+        compatible_existing_count=2,
+        incompatible_field_count=1,
+        schema_complete_and_compatible=False,
+    )
+    incompatible_result = replace(
+        _valid_public_result(),
+        total_compatible_count=14,
+        total_incompatible_count=1,
+        schema_ready_table_count=4,
+        tables=tuple(incompatible_tables),
+    )
+
+    assert missing_result.blocked_table_count == 0
+    assert missing_result.blocker_codes == ()
+    assert missing_result.has_blockers is False
+    assert missing_result.safe_for_provisioning is True
+    assert incompatible_result.blocked_table_count == 1
+    assert incompatible_result.blocker_codes == ("incompatible_existing_fields",)
+    assert incompatible_result.has_blockers is True
+    assert incompatible_result.safe_for_provisioning is False
