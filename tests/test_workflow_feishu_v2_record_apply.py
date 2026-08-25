@@ -46,6 +46,7 @@ from src.workflows.feishu_v2_record_apply import (
     FeishuV2RecordApplyFingerprintMismatchError,
     FeishuV2RecordApplyPartialError,
     FeishuV2RecordApplyRequest,
+    FeishuV2RecordApplyRequestError,
     FeishuV2RecordApplySchemaError,
     compute_feishu_v2_plan_fingerprint,
     format_feishu_v2_record_apply_summary,
@@ -615,6 +616,49 @@ def test_all_schema_and_record_reads_finish_before_first_mutation_and_batches_ar
     assert all("delete" not in request.url.path for request in server.mutation_requests)
 
 
+@pytest.mark.parametrize(
+    ("delay", "expected_delay"),
+    (
+        (None, 0.5),
+        (1.25, 1.25),
+        (0, 0.0),
+    ),
+)
+def test_record_write_pacing_is_between_successful_mutation_requests(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    delay: float | int | None,
+    expected_delay: float,
+) -> None:
+    projection = _projection()
+    server = _ApplyFeishuServer(_empty_records())
+    config = _config(feishu_v2_write_batch_size=2)
+    request, _dry_summary = _dry_run_expected_state(
+        monkeypatch,
+        tmp_path,
+        server,
+        projection,
+        config=config,
+    )
+    sleeps: list[float] = []
+    apply_kwargs: dict[str, object] = {"sleep": sleeps.append}
+    if delay is not None:
+        apply_kwargs["write_delay_seconds"] = delay
+
+    result = run_feishu_v2_record_apply(
+        config,
+        request,
+        current_utc=CURRENT_UTC,
+        transport=server.transport(),
+        **apply_kwargs,
+    )
+
+    mutation_request_count = len(server.mutation_operations)
+    assert mutation_request_count > 1
+    assert result.record_write_operations == mutation_request_count
+    assert sleeps == [expected_delay] * (mutation_request_count - 1)
+
+
 def test_count_and_fingerprint_mismatches_fail_before_first_mutation(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -622,6 +666,7 @@ def test_count_and_fingerprint_mismatches_fail_before_first_mutation(
     projection = _projection()
     for mismatch in ("count", "fingerprint"):
         server = _ApplyFeishuServer(_empty_records())
+        sleeps: list[float] = []
         request, _dry_summary = _dry_run_expected_state(
             monkeypatch,
             tmp_path,
@@ -644,8 +689,10 @@ def test_count_and_fingerprint_mismatches_fail_before_first_mutation(
                 request,
                 current_utc=CURRENT_UTC,
                 transport=server.transport(),
+                sleep=sleeps.append,
             )
         assert server.mutation_requests == []
+        assert sleeps == []
 
 
 def test_unmanaged_blank_and_nonblank_records_are_preserved(
@@ -731,9 +778,14 @@ def test_duplicate_or_stale_plan_is_zero_write_and_schema_block_is_before_record
     )
     with pytest.raises(FeishuV2ReconciliationSafetyError):
         run_feishu_v2_record_apply(
-            _config(), request, current_utc=CURRENT_UTC, transport=duplicate_server.transport()
+            _config(),
+            request,
+            current_utc=CURRENT_UTC,
+            transport=duplicate_server.transport(),
+            sleep=(duplicate_sleeps := []).append,
         )
     assert duplicate_server.mutation_requests == []
+    assert duplicate_sleeps == []
 
     stale_records = _empty_records()
     stale_records["theme_decision_overview"] = [
@@ -757,8 +809,10 @@ def test_duplicate_or_stale_plan_is_zero_write_and_schema_block_is_before_record
             stale_request,
             current_utc=CURRENT_UTC,
             transport=stale_server.transport(),
+            sleep=(stale_sleeps := []).append,
         )
     assert stale_server.mutation_requests == []
+    assert stale_sleeps == []
 
     fields = {key: _field_items(key) for key in TABLE_IDS}
     fields["theme_subgenre_fit"] = fields["theme_subgenre_fit"][:-1]
@@ -778,10 +832,15 @@ def test_duplicate_or_stale_plan_is_zero_write_and_schema_block_is_before_record
     _patch_projection(monkeypatch, projection)
     with pytest.raises(FeishuV2RecordApplySchemaError):
         run_feishu_v2_record_apply(
-            _config(), valid_request, current_utc=CURRENT_UTC, transport=schema_server.transport()
+            _config(),
+            valid_request,
+            current_utc=CURRENT_UTC,
+            transport=schema_server.transport(),
+            sleep=(schema_sleeps := []).append,
         )
     assert schema_server.mutation_requests == []
     assert not any(event.startswith("records:") for event in schema_server.events)
+    assert schema_sleeps == []
 
 
 def test_invalid_key_fails_before_write_and_malformed_first_response_is_not_partial(
@@ -831,8 +890,10 @@ def test_invalid_key_fails_before_write_and_malformed_first_response_is_not_part
             _request_value,
             current_utc=CURRENT_UTC,
             transport=malformed_server.transport(),
+            sleep=(first_failure_sleeps := []).append,
         )
     assert malformed_server.mutation_count == 1
+    assert first_failure_sleeps == []
 
 
 def test_partial_failure_reports_sanitized_aggregate_state_without_reread(
@@ -851,12 +912,14 @@ def test_partial_failure_reports_sanitized_aggregate_state_without_reread(
         projection,
         config=_config(feishu_v2_write_batch_size=2),
     )
+    sleeps: list[float] = []
     with pytest.raises(FeishuV2RecordApplyPartialError) as caught:
         run_feishu_v2_record_apply(
             _config(feishu_v2_write_batch_size=2),
             request,
             current_utc=CURRENT_UTC,
             transport=server.transport(),
+            sleep=sleeps.append,
         )
     error = caught.value
     first_successful_record_count = server.mutation_operations[0][2]
@@ -866,6 +929,7 @@ def test_partial_failure_reports_sanitized_aggregate_state_without_reread(
     assert error.final_reread_started is False
     assert "created-" not in str(error)
     assert dry_summary.create_count > 0
+    assert sleeps == [0.5]
 
 
 def test_final_reread_and_convergence_are_distinct_and_noop_apply_is_write_free(
@@ -949,12 +1013,74 @@ def test_final_reread_and_convergence_are_distinct_and_noop_apply_is_write_free(
         )
 
     noop_server = _ApplyFeishuServer(_matching_records(projection, include_unmanaged=True))
-    result, dry_summary = _run_apply(monkeypatch, tmp_path, noop_server)
+    noop_request, dry_summary = _dry_run_expected_state(
+        monkeypatch,
+        tmp_path,
+        noop_server,
+        projection,
+        config=_config(),
+    )
+    noop_sleeps: list[float] = []
+    result = run_feishu_v2_record_apply(
+        _config(),
+        noop_request,
+        current_utc=CURRENT_UTC,
+        transport=noop_server.transport(),
+        sleep=noop_sleeps.append,
+    )
     assert dry_summary.create_count == 0
     assert dry_summary.update_count == 0
     assert dry_summary.unchanged_count == dry_summary.desired_record_count
     assert result.record_write_operations == 0
     assert noop_server.mutation_requests == []
+    assert noop_sleeps == []
+
+
+@pytest.mark.parametrize(
+    "pacing_kwargs",
+    (
+        {"write_delay_seconds": True},
+        {"write_delay_seconds": "0.5"},
+        {"write_delay_seconds": float("nan")},
+        {"write_delay_seconds": float("inf")},
+        {"write_delay_seconds": -0.1},
+        {"sleep": None},
+    ),
+)
+def test_invalid_record_write_pacing_fails_before_projection_authentication_or_network(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    pacing_kwargs: dict[str, object],
+) -> None:
+    config = _config()
+    server = _ApplyFeishuServer(_empty_records())
+    request = FeishuV2RecordApplyRequest(
+        projection_request=_request(tmp_path, config=config).projection_request,
+        expected_plan_fingerprint="a" * 64,
+        expected_desired_record_count=0,
+        expected_current_record_count=0,
+        expected_create_count=0,
+        expected_update_count=0,
+        expected_unchanged_count=0,
+    )
+
+    def fail_projection(*_args: object, **_kwargs: object) -> object:
+        pytest.fail("invalid pacing reached D1 projection")
+
+    monkeypatch.setattr(
+        apply_module,
+        "run_feishu_v2_stored_projection_workflow",
+        fail_projection,
+    )
+    with pytest.raises(FeishuV2RecordApplyRequestError):
+        run_feishu_v2_record_apply(
+            config,
+            request,
+            current_utc=CURRENT_UTC,
+            transport=server.transport(),
+            **pacing_kwargs,
+        )
+    assert server.requests == []
 
 
 def test_apply_output_and_repr_contain_no_credentials_or_identifiers(

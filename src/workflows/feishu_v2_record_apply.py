@@ -14,7 +14,8 @@ import json
 import math
 import os
 import re
-from collections.abc import Mapping, Sequence
+import time
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from hashlib import sha256
@@ -80,6 +81,7 @@ _RECONCILIATION_BLOCKER_CODES: Final[tuple[str, ...]] = (
     "duplicate_managed_keys",
     "stale_managed_records",
 )
+DEFAULT_FEISHU_V2_RECORD_WRITE_DELAY_SECONDS: Final[float] = 0.5
 _PLAN_FINGERPRINT_PATTERN: Final[re.Pattern[str]] = re.compile(r"^[0-9a-f]{64}$")
 _PLAN_COUNT_FIELDS: Final[tuple[str, ...]] = (
     "desired_record_count",
@@ -860,6 +862,33 @@ def _chunks(
     )
 
 
+def _validate_record_write_pacing(
+    sleep: object,
+    write_delay_seconds: object,
+) -> float:
+    if not callable(sleep):
+        raise FeishuV2RecordApplyRequestError(
+            "FEISHU-004 D3B2 record write sleep is not callable"
+        )
+    if isinstance(write_delay_seconds, bool) or not isinstance(
+        write_delay_seconds, (int, float)
+    ):
+        raise FeishuV2RecordApplyRequestError(
+            "FEISHU-004 D3B2 record write delay must be an int or float"
+        )
+    try:
+        delay = float(write_delay_seconds)
+    except (OverflowError, TypeError, ValueError):
+        raise FeishuV2RecordApplyRequestError(
+            "FEISHU-004 D3B2 record write delay is invalid"
+        ) from None
+    if not math.isfinite(delay) or delay < 0:
+        raise FeishuV2RecordApplyRequestError(
+            "FEISHU-004 D3B2 record write delay must be finite and non-negative"
+        )
+    return delay
+
+
 @dataclass(frozen=True, slots=True, repr=False)
 class _WriteOperation:
     table_key: str
@@ -952,6 +981,8 @@ def _execute_write_operations(
     operations: tuple[_WriteOperation, ...],
     *,
     app_token: str,
+    sleep: Callable[[float], None],
+    write_delay_seconds: float,
 ) -> _WriteAccounting:
     if not operations:
         return _WriteAccounting(0, 0, 0, 0)
@@ -964,7 +995,7 @@ def _execute_write_operations(
     successful_record_count = 0
     created_count = 0
     updated_count = 0
-    for operation in operations:
+    for index, operation in enumerate(operations):
         accounting = _WriteAccounting(
             successful_write_request_count=successful_request_count,
             successful_record_count=successful_record_count,
@@ -1006,6 +1037,8 @@ def _execute_write_operations(
         else:
             updated_count += result.record_count
         completed_operations_by_table[operation.table_key] += 1
+        if index < len(operations) - 1:
+            sleep(write_delay_seconds)
     return _WriteAccounting(
         successful_write_request_count=successful_request_count,
         successful_record_count=successful_record_count,
@@ -1193,9 +1226,15 @@ def run_feishu_v2_record_apply(
     *,
     current_utc: datetime | date | None = None,
     transport: httpx.BaseTransport | None = None,
+    sleep: Callable[[float], None] = time.sleep,
+    write_delay_seconds: float = DEFAULT_FEISHU_V2_RECORD_WRITE_DELAY_SECONDS,
 ) -> FeishuV2RecordApplySummary:
     """Execute the fully gated D3B2 Apply workflow."""
 
+    validated_write_delay_seconds = _validate_record_write_pacing(
+        sleep,
+        write_delay_seconds,
+    )
     if not isinstance(config, AppConfig):
         raise FeishuV2RecordApplyRequestError(
             "FEISHU-004 D3B2 requires a validated AppConfig"
@@ -1265,6 +1304,8 @@ def run_feishu_v2_record_apply(
             client,
             operations,
             app_token=app_token,
+            sleep=sleep,
+            write_delay_seconds=validated_write_delay_seconds,
         )
 
         try:
@@ -1368,6 +1409,7 @@ def format_feishu_v2_record_apply_summary(
 
 
 __all__ = [
+    "DEFAULT_FEISHU_V2_RECORD_WRITE_DELAY_SECONDS",
     "FeishuV2RecordApplyConvergenceError",
     "FeishuV2RecordApplyError",
     "FeishuV2RecordApplyExpectedStateMismatchError",
