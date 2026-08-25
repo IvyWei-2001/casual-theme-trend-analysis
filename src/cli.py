@@ -62,6 +62,15 @@ from .workflows import (
     FeishuV2PartialFieldProvisioningError,
     FeishuV2ReadOnlyPreflightError,
     FeishuV2ReadOnlyPreflightRequest,
+    FeishuV2RecordApplyConvergenceError,
+    FeishuV2RecordApplyError,
+    FeishuV2RecordApplyExpectedStateMismatchError,
+    FeishuV2RecordApplyFinalRereadError,
+    FeishuV2RecordApplyFingerprintMismatchError,
+    FeishuV2RecordApplyPartialError,
+    FeishuV2RecordApplyRequest,
+    FeishuV2RecordApplyRequestError,
+    FeishuV2RecordApplySchemaError,
     FeishuV2RecordDryRunError,
     FeishuV2RecordDryRunRequest,
     FeishuV2RecordDryRunSchemaError,
@@ -90,16 +99,19 @@ from .workflows import (
     format_feishu_v2_field_provisioning_plan,
     format_feishu_v2_field_provisioning_result,
     format_feishu_v2_readonly_preflight_summary,
+    format_feishu_v2_record_apply_summary,
     format_feishu_v2_record_dry_run_summary,
     format_history_inspection_plan,
     format_history_inspection_summary,
     format_model_themes_summary,
     format_score_themes_summary,
     inspect_history,
+    is_valid_feishu_v2_plan_fingerprint,
     model_themes,
     plan_feishu_v2_field_provisioning,
     provision_feishu_v2_fields,
     run_feishu_v2_readonly_preflight,
+    run_feishu_v2_record_apply,
     run_feishu_v2_record_dry_run,
     run_theme_decision_workflow,
     score_themes,
@@ -109,9 +121,29 @@ from .workflows import (
     validate_feishu_v2_field_provisioning_result,
     validate_feishu_v2_readonly_preflight_request,
     validate_feishu_v2_readonly_preflight_result,
+    validate_feishu_v2_record_apply_request,
+    validate_feishu_v2_record_apply_summary,
 )
 
 LOGGER = logging.getLogger(__name__)
+
+
+def _parse_non_negative_cli_int(value: str) -> int:
+    try:
+        parsed = int(value, 10)
+    except (TypeError, ValueError):
+        raise argparse.ArgumentTypeError("expected a non-negative integer") from None
+    if parsed < 0:
+        raise argparse.ArgumentTypeError("expected a non-negative integer")
+    return parsed
+
+
+def _parse_plan_fingerprint(value: str) -> str:
+    if not is_valid_feishu_v2_plan_fingerprint(value):
+        raise argparse.ArgumentTypeError(
+            "expected a 64-character lowercase SHA-256 fingerprint"
+        )
+    return value
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -426,20 +458,56 @@ def build_parser() -> argparse.ArgumentParser:
     v2_record_parser = subparsers.add_parser(
         "sync-feishu-v2",
         help=(
-            "read-only FEISHU-004 five-table business-record dry-run using "
-            "authentication plus field/record GET requests; no mutation endpoints "
-            "are supported"
+            "run the explicitly gated FEISHU-004 five-table read-only dry-run "
+            "or business-record Apply workflow"
+        ),
+    )
+    v2_record_mode = v2_record_parser.add_mutually_exclusive_group(required=True)
+    v2_record_mode.add_argument(
+        "--dry-run",
+        action="store_true",
+        help=(
+            "run the authenticated read-only dry-run; no field, record, or "
+            "delete mutation endpoints are used"
+        ),
+    )
+    v2_record_mode.add_argument(
+        "--apply",
+        action="store_true",
+        help=(
+            "run the explicitly gated record Apply; all expected-state arguments "
+            "are required"
         ),
     )
     v2_record_parser.add_argument(
-        "--dry-run",
-        required=True,
-        action="store_true",
-        help=(
-            "required explicit read-only dry-run using authentication plus "
-            "field/record GET requests; no field, record, or delete mutation "
-            "endpoints are supported"
-        ),
+        "--expected-plan-fingerprint",
+        type=_parse_plan_fingerprint,
+        help="expected deterministic plan fingerprint from the immediately preceding Dry-run",
+    )
+    v2_record_parser.add_argument(
+        "--expected-desired-record-count",
+        type=_parse_non_negative_cli_int,
+        help="expected desired-record count from the immediately preceding Dry-run",
+    )
+    v2_record_parser.add_argument(
+        "--expected-current-record-count",
+        type=_parse_non_negative_cli_int,
+        help="expected current-record count from the immediately preceding Dry-run",
+    )
+    v2_record_parser.add_argument(
+        "--expected-create-count",
+        type=_parse_non_negative_cli_int,
+        help="expected create count from the immediately preceding Dry-run",
+    )
+    v2_record_parser.add_argument(
+        "--expected-update-count",
+        type=_parse_non_negative_cli_int,
+        help="expected update count from the immediately preceding Dry-run",
+    )
+    v2_record_parser.add_argument(
+        "--expected-unchanged-count",
+        type=_parse_non_negative_cli_int,
+        help="expected unchanged count from the immediately preceding Dry-run",
     )
     v2_record_parser.add_argument(
         "--history-start",
@@ -463,6 +531,29 @@ def main(argv: Sequence[str] | None = None) -> int:
     """Run the requested local command and return a categorized exit code."""
 
     args = build_parser().parse_args(argv)
+    if args.command == "sync-feishu-v2":
+        expected_state_arguments = (
+            "expected_plan_fingerprint",
+            "expected_desired_record_count",
+            "expected_current_record_count",
+            "expected_create_count",
+            "expected_update_count",
+            "expected_unchanged_count",
+        )
+        supplied_expected_state = tuple(
+            name
+            for name in expected_state_arguments
+            if getattr(args, name) is not None
+        )
+        if args.dry_run and supplied_expected_state:
+            _print_error("Apply-only expected-state arguments are invalid with --dry-run")
+            return 2
+        if args.apply and len(supplied_expected_state) != len(expected_state_arguments):
+            _print_error(
+                "--apply requires all expected-state arguments: "
+                "plan fingerprint and desired/current/create/update/unchanged counts"
+            )
+            return 2
     if args.command == "provision-feishu-v2":
         if args.dry_run and args.expected_missing_field_count is not None:
             _print_error(
@@ -679,6 +770,77 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         print(format_feishu_v2_record_dry_run_summary(dry_run_summary))
         return 0 if dry_run_summary.safety_gate_result == "passed" else 4
+
+    if args.command == "sync-feishu-v2" and args.apply:
+        try:
+            apply_request = FeishuV2RecordApplyRequest(
+                projection_request=FeishuV2StoredProjectionRequest(
+                    scope_name=config.sensor_tower_scope_name,
+                    history_start_month=args.history_start,
+                    history_end_month=args.history_end,
+                    decision_month=args.decision_month,
+                    database_path=config.database_path,
+                    plan_only=False,
+                ),
+                expected_plan_fingerprint=args.expected_plan_fingerprint,
+                expected_desired_record_count=args.expected_desired_record_count,
+                expected_current_record_count=args.expected_current_record_count,
+                expected_create_count=args.expected_create_count,
+                expected_update_count=args.expected_update_count,
+                expected_unchanged_count=args.expected_unchanged_count,
+            )
+            validate_feishu_v2_record_apply_request(apply_request)
+            apply_summary = run_feishu_v2_record_apply(
+                config,
+                apply_request,
+                current_utc=datetime.now(UTC),
+            )
+            validate_feishu_v2_record_apply_summary(apply_summary)
+        except FeishuV2RecordApplyRequestError as error:
+            _print_error(str(error))
+            return 2
+        except FeishuV2RecordApplyExpectedStateMismatchError as error:
+            _print_error(str(error))
+            return 4
+        except FeishuV2RecordApplyFingerprintMismatchError as error:
+            _print_error(str(error))
+            return 4
+        except FeishuV2RecordApplySchemaError as error:
+            _print_error(str(error))
+            return 4
+        except FeishuV2RecordApplyPartialError as error:
+            _print_error(str(error))
+            return 5
+        except (FeishuV2RecordApplyFinalRereadError, FeishuV2RecordApplyConvergenceError) as error:
+            _print_error(str(error))
+            return 6
+        except FeishuSyncIntegrityError as error:
+            _print_error(str(error))
+            return 4
+        except FeishuConfigurationError as error:
+            _print_error(str(error))
+            return 2
+        except FeishuV2RecordApplyError as error:
+            _print_error(str(error))
+            return 3
+        except FeishuError as error:
+            _print_error(str(error))
+            return 3
+        except StorageError as error:
+            _print_error(str(error))
+            return 4
+        except WorkflowError as error:
+            _print_error(str(error))
+            return 2
+        except OSError:
+            _print_error("local FEISHU-004 D3B2 record Apply operation failed")
+            return 4
+        except Exception:
+            _print_error("FEISHU-004 D3B2 record Apply failed")
+            return 4
+
+        print(format_feishu_v2_record_apply_summary(apply_summary))
+        return 0
 
     if args.command == "inspect-feishu-v2":
         started_at = perf_counter()

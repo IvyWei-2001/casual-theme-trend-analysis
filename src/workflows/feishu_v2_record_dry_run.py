@@ -54,6 +54,10 @@ from .feishu_v2_readonly_preflight import (
     build_feishu_v2_table_bindings,
     inspect_feishu_v2_table_schema,
 )
+from .feishu_v2_record_apply import (
+    compute_feishu_v2_plan_fingerprint,
+    is_valid_feishu_v2_plan_fingerprint,
+)
 
 _CANONICAL_TABLE_KEYS: Final[tuple[str, ...]] = tuple(
     table_key for table_key, _table_name in CANONICAL_BUSINESS_TABLES
@@ -212,6 +216,7 @@ class FeishuV2RecordDryRunSummary:
     blocked_table_count: int
     blocker_codes: tuple[str, ...]
     safety_gate_result: SafetyGateResult
+    plan_fingerprint: str
     authenticated: bool
     network_accessed: bool
     field_write_operations: int
@@ -383,6 +388,7 @@ def format_feishu_v2_record_dry_run_summary(
         f"blocked_table_count={summary.blocked_table_count}",
         f"blocker_codes={_format_blocker_codes(summary.blocker_codes)}",
         f"safety_gate={summary.safety_gate_result}",
+        f"plan_fingerprint={summary.plan_fingerprint}",
         f"authenticated={str(summary.authenticated).lower()}",
         f"network_accessed={str(summary.network_accessed).lower()}",
         f"field_write_operations={summary.field_write_operations}",
@@ -546,6 +552,7 @@ def _build_summary(
         blocked_table_count=plan.blocked_table_count,
         blocker_codes=plan.blocker_codes,
         safety_gate_result=("passed" if plan.is_safe_to_apply else "blocked"),
+        plan_fingerprint=compute_feishu_v2_plan_fingerprint(plan),
         authenticated=True,
         network_accessed=True,
         field_write_operations=0,
@@ -679,6 +686,16 @@ def _validate_summary(summary: FeishuV2RecordDryRunSummary) -> None:
         raise WorkflowError("FEISHU-004 D3B1 aggregate blockers are inconsistent")
     if summary.safety_gate_result not in _SAFETY_GATE_RESULTS:
         raise WorkflowError("FEISHU-004 D3B1 summary safety state is invalid")
+    if not is_valid_feishu_v2_plan_fingerprint(summary.plan_fingerprint):
+        raise WorkflowError("FEISHU-004 D3B1 summary plan fingerprint is invalid")
+    try:
+        expected_fingerprint = compute_feishu_v2_plan_fingerprint(
+            summary.reconciliation_plan
+        )
+    except Exception:
+        raise WorkflowError("FEISHU-004 D3B1 summary plan fingerprint is invalid") from None
+    if summary.plan_fingerprint != expected_fingerprint:
+        raise WorkflowError("FEISHU-004 D3B1 summary plan fingerprint is inconsistent")
     if summary.safety_gate_result == "passed" and summary.blocker_codes:
         raise WorkflowError("FEISHU-004 D3B1 summary safety state is inconsistent")
     if summary.safety_gate_result == "blocked" and not summary.blocker_codes:

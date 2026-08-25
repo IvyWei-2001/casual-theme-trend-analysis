@@ -352,18 +352,34 @@ def _run(
     )
 
 
-def test_cli_help_requires_explicit_read_only_dry_run_and_rejects_apply() -> None:
+def test_cli_help_exposes_mutually_exclusive_dry_run_and_apply_modes() -> None:
     help_text = cli_module.build_parser().format_help()
-    normalized_help = " ".join(help_text.split())
+    normalized_help = " ".join(help_text.split()).replace("read- only", "read-only")
     assert "sync-feishu-v2" in normalized_help
     assert "read-only" in normalized_help
-    assert "authentication plus field/record GET requests" in normalized_help
-    assert "no mutation endpoints are supported" in normalized_help
+    assert "business-record Apply workflow" in normalized_help
 
     with pytest.raises(SystemExit):
         cli_module.build_parser().parse_args(["sync-feishu-v2"])
-    with pytest.raises(SystemExit):
-        cli_module.build_parser().parse_args(["sync-feishu-v2", "--apply"])
+    parsed_apply = cli_module.build_parser().parse_args(
+        [
+            "sync-feishu-v2",
+            "--apply",
+            "--expected-plan-fingerprint",
+            "a" * 64,
+            "--expected-desired-record-count",
+            "0",
+            "--expected-current-record-count",
+            "0",
+            "--expected-create-count",
+            "0",
+            "--expected-update-count",
+            "0",
+            "--expected-unchanged-count",
+            "0",
+        ]
+    )
+    assert parsed_apply.apply is True
 
 
 def test_cli_successful_dry_run_returns_zero_without_an_apply_option(
