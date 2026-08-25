@@ -2,7 +2,7 @@
 
 Project: Casual Theme Trend Analysis
 Status: Active
-Current focus: Phase D3B five-table business-record synchronization read-only / dry-run implementation and acceptance preparation
+Current focus: Phase D3B1 five-table business-record synchronization read-only / dry-run implementation, code review, and acceptance preparation
 
 ## Development principles
 
@@ -55,17 +55,20 @@ Implement the next issues in exactly this order:
 7. **DECISION-001 - recommendation, risk, confidence, category fit, and
    migration evidence (completed and real-environment accepted)**
 8. **FEISHU-004 - business tables, role views, and dashboards (current issue;
-   Phase A/B/C1/C2/D1/D2A/D3A1/D3A2 field provisioning accepted; D3B current)**
+   Phase A/B/C1/C2/D1/D2A/D3A1/D3A2 field provisioning accepted; D3B1 local
+   Dry-run implemented; live record Dry-run pending)**
 9. **AUTOMATION-001 - monthly automated execution after V2 acceptance
    (paused)**
 
-Current issue focus (FEISHU-004): Phase D3B five-table business-record
-synchronization read-only / dry-run implementation and acceptance preparation.
+Current issue focus (FEISHU-004): Phase D3B1 five-table business-record
+synchronization read-only / dry-run implementation, code review, and
+acceptance preparation.
 
 CONTRACT-002, HIST-002, AGG-002, MODEL-002, BACKTEST-001, MONETIZATION-001,
 and DECISION-001 are completed and real-environment accepted at their recorded
-boundaries. FEISHU-004 is accepted through Phase D3A2 field provisioning but
-is not yet complete; the formal project milestone must not be marked 8/9.
+boundaries. FEISHU-004 is accepted through Phase D3A2 field provisioning and
+has a locally implemented and code-reviewed D3B1 read-only record Dry-run, but
+it is not yet complete; the formal project milestone must not be marked 8/9.
 The recorded
 HIST-002 evidence is 36 completed months, 35,525 source snapshots, monthly
 `snapshot_count` bounds of 964 and 1,000, zero structural issues, and
@@ -103,10 +106,28 @@ The logical `technical_key` remained bound to each existing Primary Text field
 and was not created as a normal field. The 25 existing Feishu default blank
 records were not deleted or modified. Field provisioning did not modify DuckDB
 or Parquet, and the local worktree remained clean after apply and verification.
-Phase D3A2 is therefore production-accepted; Phase D3B five-table business
-record synchronization has not started. Group cards and actual role-view
-configuration remain pending, and AUTOMATION-001 remains paused. The current
-focus is D3B read-only / dry-run implementation and acceptance preparation.
+Phase D3A2 is therefore production-accepted; the real D3B1 record Dry-run has
+not been executed. Group cards and actual role-view configuration remain
+pending, and AUTOMATION-001 remains paused. The current focus is D3B1
+read-only / dry-run acceptance preparation.
+
+## FEISHU-004 Phase D3B1 local read-only record Dry-run
+
+Phase D3B1 is locally implemented and code-reviewed. The explicit command is
+`python -m src sync-feishu-v2 --dry-run`; it has no `--apply`
+option or hidden Apply path. It reuses C1, C2, D1, and D2A, authenticates once,
+fully checks all five schemas before record reconciliation, and performs field
+plus complete paginated table-level record GETs without a role-view filter.
+Reconciliation preserves unmanaged blank and nonblank records; duplicate or
+stale managed records fail before write, and invalid current-table V2 keys
+retain typed-error behavior. The workflow reports zero field writes, record
+writes, and deletes.
+
+Development validation uses synthetic typed data and MockTransport only; no
+real Feishu record Dry-run has been executed. FEISHU-004 record Apply remains
+unimplemented and requires separate authorization. The 25 default blank
+records remain unchanged. Role views and group cards remain pending, and
+AUTOMATION-001 remains paused. FEISHU-004 is not yet a completed 8/9 milestone.
 
 ## Scope guard
 

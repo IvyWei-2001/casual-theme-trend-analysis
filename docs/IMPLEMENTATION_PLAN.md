@@ -129,7 +129,7 @@ decision Parquet. Business-facing metric wording for this issue is
 field. DECISION-001 is now marked completed and real-environment accepted at
 the recorded project boundary.
 
-### 8. FEISHU-004 - business tables, role views, and dashboards (Phase A/B/C1/C2/D1/D2A/D3A1/D3A2 field provisioning accepted; D3B not implemented)
+### 8. FEISHU-004 - business tables, role views, and dashboards (Phase A/B/C1/C2/D1/D2A/D3A1/D3A2 field provisioning accepted; D3B1 local Dry-run implemented)
 
 Phase A is accepted and complete: it freezes the `FEISHU004_V1` business-
 delivery contract in
@@ -243,13 +243,32 @@ tables and 0 blocked tables. Apply reported `write_operations=186` and
 `record_operations=0`; the post-apply read-only dry-run reported
 `create_operations=0`, `record_operations=0`, and exit code `0`. The
 `technical_key` remained bound to existing Primary Text fields, the 25 default
-blank records were not changed, and DuckDB/Parquet were not modified. D3B
-business-record synchronization has not started; group cards and actual
-role-view configuration remain pending, and AUTOMATION-001 remains paused.
+blank records were not changed, and DuckDB/Parquet were not modified. The
+D3B1 read-only record Dry-run is locally implemented and code-reviewed, but no
+real Feishu record Dry-run has been executed. Group cards and actual role-view
+configuration remain pending, and AUTOMATION-001 remains paused.
 
-Live managed-record synchronization, messaging, role-view or dashboard
-creation, option colors, interactive cards, record deletion, stale-record
-deletion, and automation remain unimplemented.  The supplied
+#### FEISHU-004 Phase D3B1 local read-only record Dry-run
+
+The explicit command is `python -m src sync-feishu-v2 --dry-run`; `--dry-run`
+is required and the command has no `--apply` option or hidden Apply path. It
+reuses C1, C2, D1, and D2A, authenticates once, fully checks all five schemas
+before record reconciliation, and performs field plus complete paginated
+table-level record GETs without a role-view filter. It preserves unmanaged
+blank and nonblank records; duplicate or stale managed records fail before
+write, invalid current-table V2 keys retain typed-error behavior, and the
+workflow reports zero field writes, record writes, and deletes.
+
+Development validation uses synthetic typed data and MockTransport only; no
+real Feishu record Dry-run has been executed. FEISHU-004 Record Apply remains
+unimplemented and requires separate authorization. The 25 default blank
+records remain unchanged. Role views and group cards remain pending, and
+AUTOMATION-001 remains paused. FEISHU-004 is not yet a completed 8/9 milestone.
+
+Live record Dry-run execution, managed-record synchronization, Record Apply,
+messaging, role-view or dashboard creation, option colors, interactive cards,
+record deletion, stale-record deletion, and automation remain unimplemented.
+The supplied
 daily-newgames-fetcher remains a reference implementation for delivery
 patterns only.  AUTOMATION-001 remains intentionally paused.
 

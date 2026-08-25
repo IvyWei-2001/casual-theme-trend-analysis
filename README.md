@@ -6,9 +6,10 @@ The completed technical MVP now supports typed Sensor Tower market and
 metadata boundaries, DuckDB/Parquet persistence, manual monthly collection and
 backfill, monthly Game Theme aggregation, a deterministic six-month score, and
 Feishu schema inspection and trend synchronization. FEISHU-004 now also has
-accepted five-table V2 projection, reconciliation planning, and D3A2 real
-production field provisioning; D3B business-record synchronization and
-presentation configuration remain later scope. The current score is
+accepted five-table V2 projection, reconciliation planning, D3A2 real
+production field provisioning, and a locally implemented and code-reviewed
+D3B1 read-only record Dry-run; real record Dry-run execution, Record Apply,
+and presentation configuration remain later scope. The current score is
 interpreted as **6M Momentum** because six months is short-term momentum only;
 it is not Market Size, an investment recommendation, or a forecast.
 
@@ -30,10 +31,25 @@ rather than implying a fixed denominator.
 CONTRACT-002, HIST-002, AGG-002, MODEL-002, BACKTEST-001, MONETIZATION-001,
 and DECISION-001 are completed and real-environment accepted at their recorded
 boundaries. FEISHU-004 field provisioning reached real-environment acceptance
-through D3A2 on 2026-08-25 under `FEISHU004_V1`; D3B business-record
-synchronization, role views, dashboards, and cards remain later scope.
+through D3A2 on 2026-08-25 under `FEISHU004_V1`; D3B1 is locally implemented
+and code-reviewed, while real record Dry-run execution, Record Apply, role
+views, dashboards, and cards remain later scope.
 Automation is intentionally deferred until FEISHU-004 and cross-functional V2
 acceptance.
+
+### FEISHU-004 D3B1 local record Dry-run
+
+Run `python -m src sync-feishu-v2 --dry-run` with the explicit `--dry-run`
+flag. The command has no `--apply` option or hidden Apply path. It reuses C1,
+C2, D1, and D2A, authenticates once, fully checks all five schemas before
+record reconciliation, and performs field plus complete paginated table-level
+record GETs without a role-view filter. It preserves unmanaged blank and
+nonblank records, fails before write on duplicate or stale managed records,
+retains typed errors for invalid current-table V2 keys, and reports zero field,
+record, or delete writes. Development validation used synthetic typed data and
+MockTransport only; no real Feishu record Dry-run has been executed. Record
+Apply remains unimplemented, while the 25 default blank records remain
+unchanged.
 
 ## Requirements
 
@@ -572,8 +588,9 @@ DuckDB but writes no decision Parquet and reports `parquet_export=skipped`.
 Development validation uses synthetic models, fake repositories, temporary
 DuckDB, and temporary export directories only. DECISION-001 is real-environment
 accepted at the recorded project boundary; FEISHU-004 D3A2 field provisioning
-is real-environment accepted, while D3B and AUTOMATION-001 remain unimplemented
-or paused.
+is real-environment accepted and D3B1 is locally implemented and code-reviewed,
+while real record Dry-run execution, Record Apply, and AUTOMATION-001 remain
+unimplemented or paused.
 Observable Revenue (USD) means incomplete third-party-platform observable
 Revenue, not actual total revenue; it excludes complete IAA advertising
 revenue, and proxy labels are candidates rather than verified monetization

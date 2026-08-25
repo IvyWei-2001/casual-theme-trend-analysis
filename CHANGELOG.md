@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- Added the FEISHU-004 Phase D3B1 local, code-reviewed read-only five-table
+  record synchronization Dry-run. The explicit command is
+  `python -m src sync-feishu-v2 --dry-run`; `--dry-run` is required
+  and this command has no `--apply` option or hidden Apply path. It reuses C1,
+  C2, D1, and D2A, authenticates once, fully checks all five schemas before
+  record reconciliation, and performs field plus complete paginated table-level
+  record GETs without role-view filtering. It preserves unmanaged blank and
+  nonblank records, fails before write on duplicate or stale managed records,
+  retains typed errors for invalid current-table V2 keys, and reports zero
+  field writes, record writes, and deletes. Development validation used
+  synthetic typed data and MockTransport only; no real Feishu record Dry-run
+  has been executed. Record Apply remains unimplemented and separately
+  unauthorized; the 25 default blank records remain unchanged, role views and
+  group cards remain pending, and AUTOMATION-001 remains paused. FEISHU-004 is
+  not a completed 8/9 milestone.
 - Recorded FEISHU-004 Phase D3A2 real production field-provisioning
   acceptance on 2026-08-25 under `FEISHU004_V1`. All five business tables were
   accessible and all five Primary Text bindings were valid. Apply started with
@@ -12,10 +27,9 @@
   read-only dry-run reported `create_operations=0`,
   `record_operations=0`, and exit code `0`. `technical_key` remained bound to
   the existing Primary Text fields, the 25 default blank records were not
-  changed, and DuckDB/Parquet were not modified. Phase D3B business-record
-  synchronization has not started; group cards, actual role views, and
-  AUTOMATION-001 remain pending or paused, so FEISHU-004 is not a completed
-  8/9 milestone.
+  changed, and DuckDB/Parquet were not modified. The real D3B1 record Dry-run
+  has not been executed; group cards, actual role views, and AUTOMATION-001
+  remain pending or paused, so FEISHU-004 is not a completed 8/9 milestone.
 - Added the FEISHU-004 Phase D3A1 local/mock-only five-table field
   provisioning workflow and `provision-feishu-v2` CLI.  It performs one
   complete canonical preflight, requires an exact expected missing-field count
@@ -27,7 +41,8 @@
   incompatible fields, `safe_for_provisioning=true`, and zero writes; 25
   unmanaged blank default rows remain unchanged and outside D3A1. D3A1 itself
   does not perform a live apply; the separate authorized D3A2 acceptance is
-  recorded above. Record synchronization remains unimplemented, and
+  recorded above. FEISHU-004 Record Apply remains unimplemented, live record
+  Dry-run execution and presentation configuration remain pending, and
   AUTOMATION-001 remains paused.
 - Hardened the FEISHU-004 Phase D2A local read-only preflight contract.
   Public request, table-result, and aggregate-result validators now reject
