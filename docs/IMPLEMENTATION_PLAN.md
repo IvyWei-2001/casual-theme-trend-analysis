@@ -129,7 +129,7 @@ decision Parquet. Business-facing metric wording for this issue is
 field. DECISION-001 is now marked completed and real-environment accepted at
 the recorded project boundary.
 
-### 8. FEISHU-004 - business tables, role views, and dashboards (Phase A/B/C1/C2/D1 complete; D2A live accepted; D3A1 local complete; D3A2 deferred)
+### 8. FEISHU-004 - business tables, role views, and dashboards (Phase A/B/C1/C2/D1/D2A/D3A1/D3A2 field provisioning accepted; D3B not implemented)
 
 Phase A is accepted and complete: it freezes the `FEISHU004_V1` business-
 delivery contract in
@@ -232,10 +232,20 @@ missing-count gate for apply, deterministic missing-field creation using the
 existing verified field contract, partial-provisioning stop behavior, and a
 complete final reread.  Its normal output is limited to canonical keys and
 sanitized counts; it performs no record read/write, payload, reconciliation,
-deletion, view, dashboard, card, option-color, or automation operation.  D3A1
-does not itself perform a live apply.  A separate authorized D3A2 live
-dry-run/apply is required.  Record synchronization remains unimplemented and
-AUTOMATION-001 remains paused.
+deletion, view, dashboard, card, option-color, or automation operation.
+
+The authorized D3A2 real production acceptance passed on 2026-08-25 under
+`FEISHU004_V1`: all five tables were accessible and all Primary Text bindings
+were valid; Apply started with 5 live fields, targeted and created 186
+non-primary fields, and ended with 191 live fields. Final state was
+`compatible=186`, `missing=0`, and `incompatible=0`, with 5 schema-ready
+tables and 0 blocked tables. Apply reported `write_operations=186` and
+`record_operations=0`; the post-apply read-only dry-run reported
+`create_operations=0`, `record_operations=0`, and exit code `0`. The
+`technical_key` remained bound to existing Primary Text fields, the 25 default
+blank records were not changed, and DuckDB/Parquet were not modified. D3B
+business-record synchronization has not started; group cards and actual
+role-view configuration remain pending, and AUTOMATION-001 remains paused.
 
 Live managed-record synchronization, messaging, role-view or dashboard
 creation, option colors, interactive cards, record deletion, stale-record

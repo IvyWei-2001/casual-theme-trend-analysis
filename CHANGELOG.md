@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- Recorded FEISHU-004 Phase D3A2 real production field-provisioning
+  acceptance on 2026-08-25 under `FEISHU004_V1`. All five business tables were
+  accessible and all five Primary Text bindings were valid. Apply started with
+  5 live fields, targeted 186 non-primary fields, created 186 fields, and
+  ended with 191 live fields; final state was `compatible=186`, `missing=0`,
+  `incompatible=0`, with 5 schema-ready tables and 0 blocked tables. Apply
+  reported `write_operations=186` and `record_operations=0`; the post-apply
+  read-only dry-run reported `create_operations=0`,
+  `record_operations=0`, and exit code `0`. `technical_key` remained bound to
+  the existing Primary Text fields, the 25 default blank records were not
+  changed, and DuckDB/Parquet were not modified. Phase D3B business-record
+  synchronization has not started; group cards, actual role views, and
+  AUTOMATION-001 remain pending or paused, so FEISHU-004 is not a completed
+  8/9 milestone.
 - Added the FEISHU-004 Phase D3A1 local/mock-only five-table field
   provisioning workflow and `provision-feishu-v2` CLI.  It performs one
   complete canonical preflight, requires an exact expected missing-field count
@@ -11,10 +25,10 @@
   contain only canonical keys and sanitized counts.  D2A live read-only
   acceptance passed on 2026-08-24 with 186 desired missing fields, zero
   incompatible fields, `safe_for_provisioning=true`, and zero writes; 25
-  unmanaged blank default rows remain unchanged and outside D3A1.  D3A1 does
-  not perform a live apply; a separate authorized D3A2 dry-run/apply remains
-  required, record synchronization remains unimplemented, and AUTOMATION-001
-  remains paused.
+  unmanaged blank default rows remain unchanged and outside D3A1. D3A1 itself
+  does not perform a live apply; the separate authorized D3A2 acceptance is
+  recorded above. Record synchronization remains unimplemented, and
+  AUTOMATION-001 remains paused.
 - Hardened the FEISHU-004 Phase D2A local read-only preflight contract.
   Public request, table-result, and aggregate-result validators now reject
   forged or inconsistent states with value-free errors and representations;

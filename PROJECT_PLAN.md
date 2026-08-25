@@ -2,7 +2,7 @@
 
 Project: Casual Theme Trend Analysis
 Status: Active
-Current focus: Phase B local explainable-decision persistence and stored-evidence workflow
+Current focus: Phase D3B five-table business-record synchronization read-only / dry-run implementation and acceptance preparation
 
 ## Development principles
 
@@ -53,13 +53,19 @@ Implement the next issues in exactly this order:
 6. **MONETIZATION-001 - monetization proxy observability (completed and
    real-environment accepted)**
 7. **DECISION-001 - recommendation, risk, confidence, category fit, and
-   migration evidence (current issue; Phase B local implementation)**
-8. **FEISHU-004 - business tables, role views, and dashboards**
-9. **AUTOMATION-001 - monthly automated execution after V2 acceptance**
+   migration evidence (completed and real-environment accepted)**
+8. **FEISHU-004 - business tables, role views, and dashboards (current issue;
+   Phase A/B/C1/C2/D1/D2A/D3A1/D3A2 field provisioning accepted; D3B current)**
+9. **AUTOMATION-001 - monthly automated execution after V2 acceptance
+   (paused)**
 
-CONTRACT-002, HIST-002, AGG-002, MODEL-002, BACKTEST-001, and MONETIZATION-001
-are completed and real-environment accepted; DECISION-001 Phase A and Phase B
-are locally implemented, but DECISION-001 is not real-environment accepted.
+Current issue focus (FEISHU-004): Phase D3B five-table business-record
+synchronization read-only / dry-run implementation and acceptance preparation.
+
+CONTRACT-002, HIST-002, AGG-002, MODEL-002, BACKTEST-001, MONETIZATION-001,
+and DECISION-001 are completed and real-environment accepted at their recorded
+boundaries. FEISHU-004 is accepted through Phase D3A2 field provisioning but
+is not yet complete; the formal project milestone must not be marked 8/9.
 The recorded
 HIST-002 evidence is 36 completed months, 35,525 source snapshots, monthly
 `snapshot_count` bounds of 964 and 1,000, zero structural issues, and
@@ -77,6 +83,30 @@ proxy distribution is `iaa_candidate=6373`,
 `iap_or_hybrid_candidate=29152`, and `unknown=0`. Final model weights are not selected in
 CONTRACT-002. AUTOMATION-001 is paused until FEISHU-004 and cross-functional
 acceptance. The one-issue/one-PR rule continues throughout this sequence.
+
+## FEISHU-004 Phase D3A2 production field-provisioning acceptance
+
+Phase D3A2 field provisioning was accepted in the real Feishu environment on
+2026-08-25 under contract version `FEISHU004_V1`. All five business tables were
+accessible and all five existing Primary Text bindings were valid. The
+sanitized field-operation evidence was:
+
+- Apply started with 5 live fields, targeted 186 non-primary fields, created
+  186 fields, and ended with 191 live fields.
+- Final reconciliation reported `compatible=186`, `missing=0`, and
+  `incompatible=0`; 5 tables were schema-ready and 0 were blocked.
+- Apply reported `write_operations=186` and `record_operations=0`.
+- The post-apply read-only dry-run reported `create_operations=0`,
+  `record_operations=0`, and exit code `0`.
+
+The logical `technical_key` remained bound to each existing Primary Text field
+and was not created as a normal field. The 25 existing Feishu default blank
+records were not deleted or modified. Field provisioning did not modify DuckDB
+or Parquet, and the local worktree remained clean after apply and verification.
+Phase D3A2 is therefore production-accepted; Phase D3B five-table business
+record synchronization has not started. Group cards and actual role-view
+configuration remain pending, and AUTOMATION-001 remains paused. The current
+focus is D3B read-only / dry-run implementation and acceptance preparation.
 
 ## Scope guard
 

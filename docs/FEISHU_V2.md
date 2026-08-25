@@ -5,9 +5,10 @@ Contract version: `FEISHU004_V1`
 Status: Phase A contract freeze accepted and complete; Phase B typed runtime
 configuration and pure schema planning are accepted and complete; Phase C1
 projection, Phase C2 existing-record reconciliation planning, Phase D1
-stored-evidence loading, and the Phase D2A live read-only acceptance are
-accepted at the recorded boundary.  Phase D3A1 is implemented locally with
-mock-only validation; a separate authorized live D3A2 run remains required.
+stored-evidence loading, Phase D2A live read-only acceptance, and Phase D3A2
+real production field provisioning are accepted at the recorded boundary.
+Phase D3B business-record synchronization, role views, dashboards, and cards
+remain unimplemented or unapplied.
 This document and
 `src/feishu/business_contract.py` are the authoritative delivery contract.
 The registry, schema plan, projection, reconciliation plan, and D2A result are
@@ -669,9 +670,31 @@ partial apply stops immediately with successful-count/current-table metadata
 and instructs the caller to rerun dry-run before a later apply.  No rollback,
 record read/write, reconciliation, payload generation, deletion, view,
 dashboard, card, option-color, or automation operation is included.  D3A1 is
-a local implementation validated with injected mock transports; it does not
-perform a live apply.  A separate authorized D3A2 live dry-run/apply is still
-required.  AUTOMATION-001 remains paused.
+a local implementation validated with injected mock transports; D3A2 records
+the separately authorized live field-provisioning acceptance below.
+AUTOMATION-001 remains paused.
+
+## FEISHU-004 Phase D3A2 real production field-provisioning acceptance
+
+The authorized D3A2 field-provisioning acceptance passed on 2026-08-25 under
+`FEISHU004_V1`. All five canonical business tables were accessible and all five
+Primary Text bindings were valid. Apply started with 5 live fields, targeted
+186 non-primary fields, created 186 fields, and ended with 191 live fields.
+Final reconciliation reported `compatible=186`, `missing=0`, and
+`incompatible=0`; all 5 tables were schema-ready and 0 were blocked. Apply
+reported `write_operations=186` and `record_operations=0`. The post-apply
+read-only dry-run reported `create_operations=0`, `record_operations=0`, and
+exit code `0`.
+
+The logical `technical_key` continued to bind the existing Primary Text field
+in each table and was not created as a normal field. The 25 existing Feishu
+default blank records were not deleted or modified. Field provisioning did not
+modify DuckDB or Parquet, and the local worktree was clean after Apply and
+verification. Phase D3B business-record synchronization has not started;
+group cards and actual role-view configuration remain pending. No Sensor Tower
+request or business-record synchronization was part of this acceptance, and no
+DuckDB or Parquet write occurred. This records execution status only and does
+not change the `FEISHU004_V1` field contract.
 
 ## 10. FEISHU-004 Phase A acceptance-correction freeze
 

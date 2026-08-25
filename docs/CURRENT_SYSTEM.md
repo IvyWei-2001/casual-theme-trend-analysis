@@ -1,7 +1,7 @@
 # Current System
 
 This document records the audited state of the repository as of the FEISHU-004
-Phase D3A1 local implementation.
+Phase D3A2 real production field-provisioning acceptance.
 It distinguishes implemented and accepted technical behavior from the
 future V2 decision product. The descriptions below are based on the current
 merged implementation, not the original scaffold roadmap.
@@ -53,8 +53,9 @@ current MVP boundary:
   record populations, with registry-driven logical values and managed keys;
 - the credential-free `plan-feishu-v2 --plan-only` command;
 - read-only Feishu field and record inspection;
-- the local/mock-only FEISHU-004 D3A1 five-table field provisioning workflow
-  with an explicit expected-missing-count apply gate and final reread;
+- the FEISHU-004 D3A1 five-table field provisioning workflow with an explicit
+  expected-missing-count apply gate and final reread, plus its D3A2 real
+  production field-provisioning acceptance;
 - idempotent DuckDB-to-Feishu trend synchronization with update-before-create
   batches, stale and duplicate protection, unmanaged-record preservation, and
   final reread verification;
@@ -211,12 +212,11 @@ files, and constructs no external client. `--skip-export` commits and
 verifies DuckDB rows but writes no decision Parquet. DuckDB is the source of
 truth. Development validation uses synthetic models, fake repositories,
 temporary DuckDB, and temporary Parquet only. DECISION-001 is marked completed
-and real-environment accepted at the recorded project boundary. FEISHU-004
-D2A read-only field/record-count preflight is locally complete but live
-acceptance passed on 2026-08-24; managed-record delivery remains later work
-after D3A2, and AUTOMATION-001 remains paused.
+and real-environment accepted at the recorded project boundary. FEISHU-004 D3A2
+field provisioning was accepted in the real environment on 2026-08-25;
+managed-record delivery remains later work, and AUTOMATION-001 remains paused.
 
-## FEISHU-004 Phase A/B/C1/C2/D1 complete; D2A live accepted; D3A1 local complete
+## FEISHU-004 Phase A/B/C1/C2/D1/D2A/D3A1/D3A2 field provisioning accepted; D3B not implemented
 
 FEISHU-004 Phase A is accepted and complete.  It freezes contract version
 `FEISHU004_V1` in
@@ -325,12 +325,26 @@ D2A returns only sanitized field/schema counts, readiness and blocker states,
 record/page counts, primary-value presence counts, and operation state with
 zero writes.  It does not build reconciliation plans or write payloads.
 
-D3A1 is implemented locally and validated only with injected mock transports.
-Its `provision-feishu-v2` CLI performs sanitized five-table field planning and
-an explicit expected-count apply gate, but D3A1 itself performs no live apply.
-A separate authorized D3A2 live dry-run/apply is still required.  Record
-synchronization remains unimplemented; views, dashboards, cards, deletion,
-and AUTOMATION-001 remain paused or deferred.
+D3A1 is implemented locally and validated with injected mock transports. Its
+`provision-feishu-v2` CLI performs sanitized five-table field planning and an
+explicit expected-count apply gate. D3A2 field provisioning was then accepted
+in the real Feishu environment on 2026-08-25 under `FEISHU004_V1`: all five
+tables were accessible, all five Primary Text bindings were valid, Apply began
+with 5 live fields, targeted 186 non-primary fields, created 186 fields, and
+ended with 191 live fields. Final state was `compatible=186`, `missing=0`, and
+`incompatible=0`, with 5 schema-ready tables and 0 blocked tables. Apply
+reported `write_operations=186` and `record_operations=0`; the post-apply
+read-only dry-run reported `create_operations=0`, `record_operations=0`, and
+exit code `0`.
+
+The logical `technical_key` remained bound to each existing Primary Text field
+and was not created as a normal field. The 25 existing default blank records
+were not deleted or modified, DuckDB and Parquet were not changed, and the
+worktree remained clean after Apply and verification. Phase D3B five-table
+business-record synchronization has not started. Group cards and actual
+role-view configuration remain pending, deletion remains unsupported, and
+AUTOMATION-001 remains paused. FEISHU-004 is not yet complete, so the formal
+milestone must not be marked 8/9.
 
 ## Confirmed metric terminology
 
@@ -349,11 +363,10 @@ backtesting.
 
 The following V2 capabilities are not yet implemented as live operations:
 
-- FEISHU-004 D3A2 authorized live field dry-run/apply, managed-record
-  synchronization, role views, and dashboards (the Phase A contract, C1/C2
-  pure boundaries, D1 stored-evidence loading, and D2A live read-only
-  acceptance are accepted; D3A1 is local/mock-only and D3A2 remains
-  manual/deferred);
+- FEISHU-004 D3B managed-record synchronization, role views, and dashboards
+  (the Phase A contract, C1/C2 pure boundaries,
+  D1 stored-evidence loading, D2A live read-only acceptance, and D3A2 field
+  provisioning are accepted; D3B remains unimplemented);
 - the monthly notification-card implementation;
 - automation.
 

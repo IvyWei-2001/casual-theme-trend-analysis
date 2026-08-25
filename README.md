@@ -5,7 +5,10 @@
 The completed technical MVP now supports typed Sensor Tower market and
 metadata boundaries, DuckDB/Parquet persistence, manual monthly collection and
 backfill, monthly Game Theme aggregation, a deterministic six-month score, and
-Feishu schema inspection and trend synchronization. The current score is
+Feishu schema inspection and trend synchronization. FEISHU-004 now also has
+accepted five-table V2 projection, reconciliation planning, and D3A2 real
+production field provisioning; D3B business-record synchronization and
+presentation configuration remain later scope. The current score is
 interpreted as **6M Momentum** because six months is short-term momentum only;
 it is not Market Size, an investment recommendation, or a forecast.
 
@@ -24,13 +27,13 @@ mobile-games market. The selected sample may contain fewer than 1000 products;
 future data-quality output must expose each month's actual `snapshot_count`
 rather than implying a fixed denominator.
 
-CONTRACT-002, HIST-002, AGG-002, MODEL-002, BACKTEST-001, and MONETIZATION-001
-are completed and real-environment accepted at the accepted project boundary.
-DECISION-001 Phase B adds local persistence, a stored-evidence workflow, CLI,
-and deterministic Parquet exports for the frozen Phase A policy. Feishu
-projection and automation remain later scope. Automation is intentionally
-deferred until FEISHU-004 and
-cross-functional V2 acceptance.
+CONTRACT-002, HIST-002, AGG-002, MODEL-002, BACKTEST-001, MONETIZATION-001,
+and DECISION-001 are completed and real-environment accepted at their recorded
+boundaries. FEISHU-004 field provisioning reached real-environment acceptance
+through D3A2 on 2026-08-25 under `FEISHU004_V1`; D3B business-record
+synchronization, role views, dashboards, and cards remain later scope.
+Automation is intentionally deferred until FEISHU-004 and cross-functional V2
+acceptance.
 
 ## Requirements
 
@@ -567,8 +570,10 @@ directory. Normal execution writes DuckDB and exports the complete five
 tables as deterministic ZSTD Parquet. `--skip-export` commits and verifies
 DuckDB but writes no decision Parquet and reports `parquet_export=skipped`.
 Development validation uses synthetic models, fake repositories, temporary
-DuckDB, and temporary export directories only. DECISION-001 is not yet
-real-environment accepted; FEISHU-004 and AUTOMATION-001 remain unimplemented.
+DuckDB, and temporary export directories only. DECISION-001 is real-environment
+accepted at the recorded project boundary; FEISHU-004 D3A2 field provisioning
+is real-environment accepted, while D3B and AUTOMATION-001 remain unimplemented
+or paused.
 Observable Revenue (USD) means incomplete third-party-platform observable
 Revenue, not actual total revenue; it excludes complete IAA advertising
 revenue, and proxy labels are candidates rather than verified monetization
