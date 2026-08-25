@@ -441,6 +441,32 @@ class _ReadOnlyTableInspection:
     record_counts: _ReadOnlyRecordCounts
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class FeishuV2TableSchemaInspection:
+    """Validated GET-only schema state reusable by later read-only phases."""
+
+    table_plan: FeishuV2TableSchemaPlan
+    schema_plan: FeishuSchemaPlan
+    primary_field_name: str
+
+    @property
+    def schema_complete_and_compatible(self) -> bool:
+        """Return whether the live schema can safely receive business records."""
+
+        return (
+            self.schema_plan.missing_field_names == ()
+            and self.schema_plan.incompatible_fields == ()
+        )
+
+    def __repr__(self) -> str:
+        return (
+            "FeishuV2TableSchemaInspection("
+            f"table_key={self.table_plan.key!r}, "
+            f"missing_field_count={len(self.schema_plan.missing_field_names)!r}, "
+            f"incompatible_field_count={len(self.schema_plan.incompatible_fields)!r})"
+        )
+
+
 def run_feishu_v2_readonly_preflight(
     config: AppConfig,
     *,
@@ -469,8 +495,8 @@ def run_feishu_v2_readonly_preflight(
 
     try:
         schema_plan = build_feishu_v2_schema_plan()
-        table_bindings = _table_bindings(schema_plan, delivery_config)
-        client_config = _build_client_config(delivery_config, table_bindings[0][1])
+        table_bindings = build_feishu_v2_table_bindings(schema_plan, delivery_config)
+        client_config = build_feishu_v2_client_config(delivery_config, table_bindings[0][1])
     except FeishuV2ReadOnlyPreflightError:
         raise
     except FeishuError:
@@ -581,7 +607,7 @@ def format_feishu_v2_readonly_preflight_summary(
     return "\n".join(lines).rstrip()
 
 
-def _table_bindings(
+def build_feishu_v2_table_bindings(
     schema_plan: FeishuV2SchemaPlan,
     delivery_config: FeishuV2DeliveryConfig,
 ) -> tuple[tuple[FeishuV2TableSchemaPlan, str], ...]:
@@ -608,7 +634,16 @@ def _table_bindings(
     )
 
 
-def _build_client_config(
+def _table_bindings(
+    schema_plan: FeishuV2SchemaPlan,
+    delivery_config: FeishuV2DeliveryConfig,
+) -> tuple[tuple[FeishuV2TableSchemaPlan, str], ...]:
+    """Backward-compatible internal alias for the shared binding helper."""
+
+    return build_feishu_v2_table_bindings(schema_plan, delivery_config)
+
+
+def build_feishu_v2_client_config(
     delivery_config: FeishuV2DeliveryConfig,
     compatibility_table_id: str,
 ) -> FeishuClientConfig:
@@ -628,13 +663,24 @@ def _build_client_config(
         ) from None
 
 
-def _inspect_table(
+def _build_client_config(
+    delivery_config: FeishuV2DeliveryConfig,
+    compatibility_table_id: str,
+) -> FeishuClientConfig:
+    """Backward-compatible internal alias for the shared client helper."""
+
+    return build_feishu_v2_client_config(delivery_config, compatibility_table_id)
+
+
+def inspect_feishu_v2_table_schema(
     client: FeishuClient,
     *,
     app_token: str,
     table_id: str,
     table_plan: FeishuV2TableSchemaPlan,
-) -> _ReadOnlyTableInspection:
+) -> FeishuV2TableSchemaInspection:
+    """Inspect one V2 table schema without reading records or writing state."""
+
     fields = client.list_fields(
         app_token=app_token,
         table_id=table_id,
@@ -673,11 +719,31 @@ def _inspect_table(
         raise FeishuV2ReadOnlyPreflightError(
             "FEISHU-004 D2A primary Text binding is inconsistent"
         )
+    return FeishuV2TableSchemaInspection(
+        table_plan=table_plan,
+        schema_plan=schema_plan,
+        primary_field_name=primary_field.field_name,
+    )
+
+
+def _inspect_table(
+    client: FeishuClient,
+    *,
+    app_token: str,
+    table_id: str,
+    table_plan: FeishuV2TableSchemaPlan,
+) -> _ReadOnlyTableInspection:
+    schema_inspection = inspect_feishu_v2_table_schema(
+        client,
+        app_token=app_token,
+        table_id=table_id,
+        table_plan=table_plan,
+    )
 
     records = client.list_records(
         app_token=app_token,
         table_id=table_id,
-        primary_field_name=primary_field.field_name,
+        primary_field_name=schema_inspection.primary_field_name,
     )
     records_with_primary_value = records.records_with_primary_value
     record_counts = _ReadOnlyRecordCounts(
@@ -689,13 +755,13 @@ def _inspect_table(
     )
     return _ReadOnlyTableInspection(
         table_plan=table_plan,
-        schema_plan=schema_plan,
-        primary_field_name=primary_field.field_name,
+        schema_plan=schema_inspection.schema_plan,
+        primary_field_name=schema_inspection.primary_field_name,
         record_counts=record_counts,
     )
 
 
-def _validated_primary_field(fields: list[FeishuBitableField]) -> FeishuBitableField:
+def validate_feishu_v2_primary_field(fields: list[FeishuBitableField]) -> FeishuBitableField:
     primary_fields = tuple(field for field in fields if field.is_primary is True)
     if len(primary_fields) != 1:
         raise FeishuV2ReadOnlyPreflightError(
@@ -707,6 +773,12 @@ def _validated_primary_field(fields: list[FeishuBitableField]) -> FeishuBitableF
             "FEISHU-004 D2A primary field must be a valid Text field"
         )
     return primary_field
+
+
+def _validated_primary_field(fields: list[FeishuBitableField]) -> FeishuBitableField:
+    """Backward-compatible internal alias for the shared primary validator."""
+
+    return validate_feishu_v2_primary_field(fields)
 
 
 def _build_result(
@@ -800,9 +872,14 @@ __all__ = [
     "FeishuV2ReadOnlyPreflightError",
     "FeishuV2ReadOnlyPreflightRequest",
     "FeishuV2ReadOnlyPreflightResult",
+    "FeishuV2TableSchemaInspection",
     "FeishuV2TableReadOnlyPreflight",
+    "build_feishu_v2_client_config",
+    "build_feishu_v2_table_bindings",
     "format_feishu_v2_readonly_preflight_summary",
+    "inspect_feishu_v2_table_schema",
     "run_feishu_v2_readonly_preflight",
+    "validate_feishu_v2_primary_field",
     "validate_feishu_v2_readonly_preflight_request",
     "validate_feishu_v2_readonly_preflight_result",
     "validate_feishu_v2_table_readonly_preflight",

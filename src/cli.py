@@ -62,6 +62,11 @@ from .workflows import (
     FeishuV2PartialFieldProvisioningError,
     FeishuV2ReadOnlyPreflightError,
     FeishuV2ReadOnlyPreflightRequest,
+    FeishuV2RecordDryRunError,
+    FeishuV2RecordDryRunRequest,
+    FeishuV2RecordDryRunSchemaError,
+    FeishuV2StoredProjectionRequest,
+    FeishuV2StoredProjectionWorkflowError,
     HistoryInspectionRequest,
     InvalidMonthError,
     ModelThemesError,
@@ -85,6 +90,7 @@ from .workflows import (
     format_feishu_v2_field_provisioning_plan,
     format_feishu_v2_field_provisioning_result,
     format_feishu_v2_readonly_preflight_summary,
+    format_feishu_v2_record_dry_run_summary,
     format_history_inspection_plan,
     format_history_inspection_summary,
     format_model_themes_summary,
@@ -94,6 +100,7 @@ from .workflows import (
     plan_feishu_v2_field_provisioning,
     provision_feishu_v2_fields,
     run_feishu_v2_readonly_preflight,
+    run_feishu_v2_record_dry_run,
     run_theme_decision_workflow,
     score_themes,
     sync_feishu_trends,
@@ -416,6 +423,31 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="apply idempotent batch record synchronization and verify it",
     )
+    v2_record_parser = subparsers.add_parser(
+        "sync-feishu-v2",
+        help="GET-only read-only FEISHU-004 five-table business-record synchronization dry-run",
+    )
+    v2_record_parser.add_argument(
+        "--dry-run",
+        required=True,
+        action="store_true",
+        help="required explicit GET-only dry-run; no field, record, or delete writes are supported",
+    )
+    v2_record_parser.add_argument(
+        "--history-start",
+        default="2023-08",
+        help="first completed history month for the stored projection (default: 2023-08)",
+    )
+    v2_record_parser.add_argument(
+        "--history-end",
+        default="2026-07",
+        help="last completed history month for the stored projection (default: 2026-07)",
+    )
+    v2_record_parser.add_argument(
+        "--decision-month",
+        default="2026-07",
+        help="stored decision month to project (default: 2026-07)",
+    )
     return parser
 
 
@@ -587,6 +619,58 @@ def main(argv: Sequence[str] | None = None) -> int:
     except Exception:
         _print_error("invalid local configuration")
         return 2
+
+    if args.command == "sync-feishu-v2" and args.dry_run:
+        try:
+            dry_run_request = FeishuV2RecordDryRunRequest(
+                projection_request=FeishuV2StoredProjectionRequest(
+                    scope_name=config.sensor_tower_scope_name,
+                    history_start_month=args.history_start,
+                    history_end_month=args.history_end,
+                    decision_month=args.decision_month,
+                    database_path=config.database_path,
+                    plan_only=False,
+                ),
+                dry_run=True,
+            )
+            dry_run_summary = run_feishu_v2_record_dry_run(
+                config,
+                dry_run_request,
+                current_utc=datetime.now(UTC),
+            )
+        except FeishuConfigurationError as error:
+            _print_error(str(error))
+            return 2
+        except FeishuV2RecordDryRunSchemaError as error:
+            _print_error(str(error))
+            return 4
+        except FeishuSyncIntegrityError as error:
+            _print_error(str(error))
+            return 4
+        except FeishuV2StoredProjectionWorkflowError as error:
+            _print_error(str(error))
+            return 4
+        except FeishuV2RecordDryRunError as error:
+            _print_error(str(error))
+            return 3
+        except FeishuError as error:
+            _print_error(str(error))
+            return 3
+        except StorageError as error:
+            _print_error(str(error))
+            return 4
+        except WorkflowError as error:
+            _print_error(str(error))
+            return 2
+        except OSError:
+            _print_error("local FEISHU-004 D3B1 record dry-run operation failed")
+            return 4
+        except Exception:
+            _print_error("FEISHU-004 D3B1 record dry-run failed")
+            return 4
+
+        print(format_feishu_v2_record_dry_run_summary(dry_run_summary))
+        return 0 if dry_run_summary.safety_gate_result == "passed" else 4
 
     if args.command == "inspect-feishu-v2":
         started_at = perf_counter()
