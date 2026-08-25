@@ -1,7 +1,7 @@
 # Current System
 
 This document records the audited state of the repository as of the FEISHU-004
-Phase D2A local implementation correction.
+Phase D3A1 local implementation.
 It distinguishes implemented and accepted technical behavior from the
 future V2 decision product. The descriptions below are based on the current
 merged implementation, not the original scaffold roadmap.
@@ -53,6 +53,8 @@ current MVP boundary:
   record populations, with registry-driven logical values and managed keys;
 - the credential-free `plan-feishu-v2 --plan-only` command;
 - read-only Feishu field and record inspection;
+- the local/mock-only FEISHU-004 D3A1 five-table field provisioning workflow
+  with an explicit expected-missing-count apply gate and final reread;
 - idempotent DuckDB-to-Feishu trend synchronization with update-before-create
   batches, stale and duplicate protection, unmanaged-record preservation, and
   final reread verification;
@@ -211,10 +213,10 @@ truth. Development validation uses synthetic models, fake repositories,
 temporary DuckDB, and temporary Parquet only. DECISION-001 is marked completed
 and real-environment accepted at the recorded project boundary. FEISHU-004
 D2A read-only field/record-count preflight is locally complete but live
-acceptance is blocked; managed-record delivery remains later work after D2B/D3,
-and AUTOMATION-001 remains paused.
+acceptance passed on 2026-08-24; managed-record delivery remains later work
+after D3A2, and AUTOMATION-001 remains paused.
 
-## FEISHU-004 Phase A/B/C1/C2/D1 complete; D2A local complete, live blocked
+## FEISHU-004 Phase A/B/C1/C2/D1 complete; D2A live accepted; D3A1 local complete
 
 FEISHU-004 Phase A is accepted and complete.  It freezes contract version
 `FEISHU004_V1` in
@@ -304,11 +306,13 @@ network access, Feishu field/record operation, payload or reconciliation
 planning, DuckDB/Parquet/schema/file write, deletion, view, dashboard, card,
 or automation operation.  D1 is accepted and complete.
 
-The D2A local implementation is complete, and focused mock tests plus the
-directly relevant existing Feishu regressions pass.  Live five-table read-only
-acceptance is blocked because the eight required live settings are unavailable;
-no real Feishu table has yet been inspected.  D2A must not be described as
-real-environment accepted or fully accepted.
+The D2A live read-only acceptance passed on 2026-08-24.  All five canonical
+tables were accessible, each had exactly one valid primary Text field, and the
+sanitized aggregate state was 186 desired non-primary fields, zero compatible
+existing fields, 186 missing fields, zero incompatible fields,
+`safe_for_provisioning=true`, and `write_operations=0`.  Each table had five
+unmanaged blank default rows, 25 rows total; these rows were not modified and
+remain outside D3A1.
 
 The `python -m src inspect-feishu-v2 --read-only` command uses the validated
 five V2 table targets in canonical order, builds the Phase B schema plan once,
@@ -319,10 +323,14 @@ renamed.  Missing or incompatible non-primary fields are reported without
 mutation.  The existing record reader discards cell values immediately, so
 D2A returns only sanitized field/schema counts, readiness and blocker states,
 record/page counts, primary-value presence counts, and operation state with
-zero writes.  It does not build reconciliation plans or write payloads.  D2B/
-D3 remain deferred until schema readiness and explicit managed-record
-acceptance; views, dashboards, cards, deletion, and AUTOMATION-001 remain
-paused.
+zero writes.  It does not build reconciliation plans or write payloads.
+
+D3A1 is implemented locally and validated only with injected mock transports.
+Its `provision-feishu-v2` CLI performs sanitized five-table field planning and
+an explicit expected-count apply gate, but D3A1 itself performs no live apply.
+A separate authorized D3A2 live dry-run/apply is still required.  Record
+synchronization remains unimplemented; views, dashboards, cards, deletion,
+and AUTOMATION-001 remain paused or deferred.
 
 ## Confirmed metric terminology
 
@@ -341,11 +349,11 @@ backtesting.
 
 The following V2 capabilities are not yet implemented as live operations:
 
-- FEISHU-004 live D2A acceptance, managed-record synchronization, role views,
-  and dashboards (the Phase A contract, Phase C1 projection, Phase C2 pure
-  reconciliation, and Phase D1 stored-evidence loading are accepted; D2A is
-  locally complete but blocked by missing configuration, and D2B/D3 live setup
-  remains manual/deferred);
+- FEISHU-004 D3A2 authorized live field dry-run/apply, managed-record
+  synchronization, role views, and dashboards (the Phase A contract, C1/C2
+  pure boundaries, D1 stored-evidence loading, and D2A live read-only
+  acceptance are accepted; D3A1 is local/mock-only and D3A2 remains
+  manual/deferred);
 - the monthly notification-card implementation;
 - automation.
 

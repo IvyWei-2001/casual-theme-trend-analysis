@@ -24,6 +24,7 @@ from .feishu.errors import (
     FeishuError,
     FeishuSchemaIntegrityError,
     FeishuSyncIntegrityError,
+    FeishuV2FieldProvisioningVerificationError,
 )
 from .feishu.inspection import (
     format_feishu_inspection_plan,
@@ -53,6 +54,12 @@ from .workflows import (
     DecideThemesRequest,
     DecisionThemesError,
     DeriveMonetizationRequest,
+    FeishuV2ExpectedMissingFieldCountMismatchError,
+    FeishuV2FieldProvisioningBlockedError,
+    FeishuV2FieldProvisioningError,
+    FeishuV2FieldProvisioningRequest,
+    FeishuV2FieldProvisioningRequestError,
+    FeishuV2PartialFieldProvisioningError,
     FeishuV2ReadOnlyPreflightError,
     FeishuV2ReadOnlyPreflightRequest,
     HistoryInspectionRequest,
@@ -75,6 +82,8 @@ from .workflows import (
     format_derive_monetization_summary,
     format_feishu_trend_sync_plan_only,
     format_feishu_trend_sync_summary,
+    format_feishu_v2_field_provisioning_plan,
+    format_feishu_v2_field_provisioning_result,
     format_feishu_v2_readonly_preflight_summary,
     format_history_inspection_plan,
     format_history_inspection_summary,
@@ -82,10 +91,15 @@ from .workflows import (
     format_score_themes_summary,
     inspect_history,
     model_themes,
+    plan_feishu_v2_field_provisioning,
+    provision_feishu_v2_fields,
     run_feishu_v2_readonly_preflight,
     run_theme_decision_workflow,
     score_themes,
     sync_feishu_trends,
+    validate_feishu_v2_field_provisioning_plan,
+    validate_feishu_v2_field_provisioning_request,
+    validate_feishu_v2_field_provisioning_result,
     validate_feishu_v2_readonly_preflight_request,
     validate_feishu_v2_readonly_preflight_result,
 )
@@ -342,6 +356,27 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="require the GET-only field and record-count preflight mode",
     )
+    v2_provision_parser = subparsers.add_parser(
+        "provision-feishu-v2",
+        help="plan or explicitly provision the five FEISHU-004 V2 table schemas",
+    )
+    v2_provision_mode = v2_provision_parser.add_mutually_exclusive_group(required=True)
+    v2_provision_mode.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="inspect all five table schemas without creating fields",
+    )
+    v2_provision_mode.add_argument(
+        "--apply",
+        action="store_true",
+        help="create only missing fields after the complete gated preflight",
+    )
+    v2_provision_parser.add_argument(
+        "--expected-missing-field-count",
+        type=int,
+        default=None,
+        help="required exact missing-field count for --apply",
+    )
     provision_parser = subparsers.add_parser(
         "provision-feishu-schema",
         help="plan or provision the configured Feishu Bitable trend-score fields",
@@ -388,6 +423,22 @@ def main(argv: Sequence[str] | None = None) -> int:
     """Run the requested local command and return a categorized exit code."""
 
     args = build_parser().parse_args(argv)
+    if args.command == "provision-feishu-v2":
+        if args.dry_run and args.expected_missing_field_count is not None:
+            _print_error(
+                "--expected-missing-field-count is only valid with --apply"
+            )
+            return 2
+        try:
+            provisioning_request = FeishuV2FieldProvisioningRequest(
+                dry_run=args.dry_run,
+                apply=args.apply,
+                expected_missing_field_count=args.expected_missing_field_count,
+            )
+            validate_feishu_v2_field_provisioning_request(provisioning_request)
+        except FeishuV2FieldProvisioningRequestError as error:
+            _print_error(str(error))
+            return 2
     if args.command == "plan-feishu-v2":
         if not args.plan_only:
             _print_error(
@@ -571,6 +622,68 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         print(preflight_summary)
         return 4 if preflight_result.has_blockers else 0
+
+    if args.command == "provision-feishu-v2":
+        started_at = perf_counter()
+        try:
+            if provisioning_request.dry_run:
+                provisioning_plan = plan_feishu_v2_field_provisioning(
+                    config,
+                    provisioning_request,
+                )
+                validate_feishu_v2_field_provisioning_plan(provisioning_plan)
+                provisioning_summary = format_feishu_v2_field_provisioning_plan(
+                    provisioning_plan,
+                    elapsed_seconds=perf_counter() - started_at,
+                )
+            else:
+                provisioning_result = provision_feishu_v2_fields(
+                    config,
+                    provisioning_request,
+                )
+                validate_feishu_v2_field_provisioning_result(provisioning_result)
+                provisioning_summary = format_feishu_v2_field_provisioning_result(
+                    provisioning_result,
+                    elapsed_seconds=perf_counter() - started_at,
+                )
+        except FeishuConfigurationError as error:
+            _print_error(str(error))
+            return 2
+        except FeishuV2ExpectedMissingFieldCountMismatchError as error:
+            _print_error(str(error))
+            return 4
+        except FeishuV2FieldProvisioningBlockedError as error:
+            _print_error(str(error))
+            return 4
+        except FeishuV2PartialFieldProvisioningError as error:
+            _print_error(str(error))
+            return 5
+        except FeishuV2FieldProvisioningVerificationError as error:
+            _print_error(str(error))
+            return 6
+        except FeishuV2FieldProvisioningRequestError as error:
+            _print_error(str(error))
+            return 2
+        except FeishuV2FieldProvisioningError as error:
+            _print_error(str(error))
+            return 3
+        except FeishuSchemaIntegrityError as error:
+            _print_error(str(error))
+            return 3
+        except FeishuError as error:
+            _print_error(str(error))
+            return 3
+        except OSError:
+            _print_error("local FEISHU-004 D3A1 provisioning operation failed")
+            return 3
+        except Exception:
+            _print_error("FEISHU-004 D3A1 field provisioning failed")
+            return 3
+
+        print(provisioning_summary)
+        if provisioning_request.dry_run and provisioning_plan.has_blockers:
+            return 4
+        return 0
 
     if args.command is None:
         LOGGER.info("bootstrap startup complete: %s", config.app_name)

@@ -129,7 +129,7 @@ decision Parquet. Business-facing metric wording for this issue is
 field. DECISION-001 is now marked completed and real-environment accepted at
 the recorded project boundary.
 
-### 8. FEISHU-004 - business tables, role views, and dashboards (Phase A/B/C1/C2/D1 complete; D2A local complete/live blocked; D2B/D3 deferred)
+### 8. FEISHU-004 - business tables, role views, and dashboards (Phase A/B/C1/C2/D1 complete; D2A live accepted; D3A1 local complete; D3A2 deferred)
 
 Phase A is accepted and complete: it freezes the `FEISHU004_V1` business-
 delivery contract in
@@ -208,11 +208,12 @@ identity/range/scope/cadence and anchor relationships, constructs one C1
 source bundle, and calls only the existing C1 builder and validator.  D1 is
 accepted and complete.
 
-The D2A local implementation is complete, and focused mock tests plus the
-directly relevant existing Feishu regressions pass.  Live five-table read-only
-acceptance is blocked because the eight required live settings are unavailable;
-no real Feishu table has yet been inspected.  D2A must not be described as
-real-environment accepted or fully accepted.
+The D2A live read-only acceptance passed on 2026-08-24: all five canonical
+tables were accessible, each had exactly one valid primary Text field, desired
+non-primary fields totaled 186, compatible existing fields were 0, missing
+fields were 186, incompatible fields were 0, `safe_for_provisioning=true`, and
+`write_operations=0`.  Five unmanaged blank default rows existed in each
+table, 25 total; D3A1 leaves them unchanged and outside scope.
 
 The `python -m src inspect-feishu-v2 --read-only` command uses the validated
 five V2 table targets in canonical order, builds the Phase B schema plan once,
@@ -223,10 +224,18 @@ renamed.  Missing or incompatible non-primary fields are reported without
 mutation.  The existing record reader discards cell values immediately, so
 D2A returns only sanitized field/schema counts, readiness and blocker states,
 record/page counts, primary-value presence counts, and operation state with
-zero writes.  It does not build reconciliation plans or write payloads.  D2B/
-D3 remain deferred until schema readiness and explicit managed-record
-acceptance; views, dashboards, cards, deletion, and AUTOMATION-001 remain
-paused.
+zero writes.  It does not build reconciliation plans or write payloads.
+
+D3A1 adds the local/mock-only `provision-feishu-v2` field provisioning
+workflow.  It performs a complete five-table preflight, an exact expected
+missing-count gate for apply, deterministic missing-field creation using the
+existing verified field contract, partial-provisioning stop behavior, and a
+complete final reread.  Its normal output is limited to canonical keys and
+sanitized counts; it performs no record read/write, payload, reconciliation,
+deletion, view, dashboard, card, option-color, or automation operation.  D3A1
+does not itself perform a live apply.  A separate authorized D3A2 live
+dry-run/apply is required.  Record synchronization remains unimplemented and
+AUTOMATION-001 remains paused.
 
 Live managed-record synchronization, messaging, role-view or dashboard
 creation, option colors, interactive cards, record deletion, stale-record

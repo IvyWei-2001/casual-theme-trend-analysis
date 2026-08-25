@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Added the FEISHU-004 Phase D3A1 local/mock-only five-table field
+  provisioning workflow and `provision-feishu-v2` CLI.  It performs one
+  complete canonical preflight, requires an exact expected missing-field count
+  for apply, creates only missing fields in deterministic contract order,
+  paces only between successful creates, stops safely on partial failure, and
+  rereads all five tables before reporting success.  Public output and errors
+  contain only canonical keys and sanitized counts.  D2A live read-only
+  acceptance passed on 2026-08-24 with 186 desired missing fields, zero
+  incompatible fields, `safe_for_provisioning=true`, and zero writes; 25
+  unmanaged blank default rows remain unchanged and outside D3A1.  D3A1 does
+  not perform a live apply; a separate authorized D3A2 dry-run/apply remains
+  required, record synchronization remains unimplemented, and AUTOMATION-001
+  remains paused.
 - Hardened the FEISHU-004 Phase D2A local read-only preflight contract.
   Public request, table-result, and aggregate-result validators now reject
   forged or inconsistent states with value-free errors and representations;

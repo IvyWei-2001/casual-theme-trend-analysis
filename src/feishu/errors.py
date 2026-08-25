@@ -145,3 +145,86 @@ class FeishuPartialProvisioningError(FeishuRequestError):
         super().__init__(
             "Feishu field provisioning stopped after partial creation; rerun safely"
         )
+
+
+class FeishuV2PartialFieldProvisioningError(FeishuRequestError):
+    """Raised after a sanitized partial FEISHU-004 V2 field apply."""
+
+    _CANONICAL_TABLE_KEYS = frozenset(
+        {
+            "theme_decision_overview",
+            "theme_monthly_history",
+            "theme_subgenre_fit",
+            "representative_game_evidence",
+            "metric_definitions_data_quality",
+        }
+    )
+
+    def __init__(
+        self,
+        *,
+        successful_create_request_count: int,
+        completed_table_count: int,
+        current_table_key: str,
+        post_write_verification_started: bool,
+    ) -> None:
+        self.successful_create_request_count = successful_create_request_count
+        self.completed_table_count = completed_table_count
+        self.current_table_key = (
+            current_table_key
+            if isinstance(current_table_key, str)
+            and current_table_key in self._CANONICAL_TABLE_KEYS
+            else "<invalid>"
+        )
+        self.post_write_verification_started = post_write_verification_started
+        super().__init__(
+            "FEISHU-004 D3A1 field provisioning stopped after partial creation; "
+            "rerun dry-run before any later apply; "
+            f"successful_create_request_count={successful_create_request_count}; "
+            f"completed_table_count={completed_table_count}; "
+            f"current_table_key={self.current_table_key}; "
+            "post_write_verification_started="
+            f"{str(post_write_verification_started).lower()}"
+        )
+
+
+class FeishuV2FieldProvisioningVerificationError(FeishuSchemaVerificationError):
+    """Raised when a D3A1 create response or final reread is not safe."""
+
+    _ALLOWED_STAGES = frozenset({"create_response", "final_reread", "final_schema"})
+
+    def __init__(
+        self,
+        *,
+        stage: str,
+        final_missing_field_count: int | None = None,
+        final_incompatible_field_count: int | None = None,
+    ) -> None:
+        safe_stage = stage if stage in self._ALLOWED_STAGES else "final_reread"
+        self.stage = safe_stage
+        self.final_missing_field_count = _safe_error_count(final_missing_field_count)
+        self.final_incompatible_field_count = _safe_error_count(
+            final_incompatible_field_count
+        )
+        details = ""
+        if (
+            self.final_missing_field_count is not None
+            and self.final_incompatible_field_count is not None
+        ):
+            details = (
+                f"; final_missing_field_count={self.final_missing_field_count}; "
+                "final_incompatible_field_count="
+                f"{self.final_incompatible_field_count}"
+            )
+        super().__init__(
+            "FEISHU-004 D3A1 field provisioning verification failed; "
+            f"stage={safe_stage}{details}"
+        )
+
+
+def _safe_error_count(value: int | None) -> int | str | None:
+    if value is None:
+        return None
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        return value
+    return "<invalid>"

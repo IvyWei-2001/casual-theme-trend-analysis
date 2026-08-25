@@ -5,12 +5,15 @@ Contract version: `FEISHU004_V1`
 Status: Phase A contract freeze accepted and complete; Phase B typed runtime
 configuration and pure schema planning are accepted and complete; Phase C1
 projection, Phase C2 existing-record reconciliation planning, Phase D1
-stored-evidence loading are accepted and complete; the Phase D2A local
-implementation is complete, but live five-table read-only acceptance is
-blocked by missing configuration.  This document and
+stored-evidence loading, and the Phase D2A live read-only acceptance are
+accepted at the recorded boundary.  Phase D3A1 is implemented locally with
+mock-only validation; a separate authorized live D3A2 run remains required.
+This document and
 `src/feishu/business_contract.py` are the authoritative delivery contract.
 The registry, schema plan, projection, reconciliation plan, and D2A result are
-immutable and deterministic; no stage builds Feishu request payloads.
+immutable and deterministic.  D3A1 reuses the separately verified field
+payload contract only inside its explicitly gated field-apply path; no record
+payload is built.
 
 ## 1. Product and safety boundary
 
@@ -605,14 +608,19 @@ explicitly authorized D2A read-only Feishu field/record-count preflight.  No
 payload or synchronization operation is included, and AUTOMATION-001 remains
 paused.
 
-## FEISHU-004 Phase D2A local read-only field and record-count preflight
+## FEISHU-004 Phase D2A live read-only field and record-count acceptance
 
-The D2A local implementation is complete.  Focused mock tests and the
-directly relevant existing Feishu client, field, record, and provisioning
-regressions pass.  Live five-table read-only acceptance is blocked because
-the eight required live settings are unavailable; no real Feishu table has
-yet been inspected.  D2A must not be described as real-environment accepted
-or fully accepted.
+The D2A live read-only acceptance passed on 2026-08-24.  All five canonical
+tables were accessible, each had exactly one valid primary Text field, and
+the sanitized aggregate state was `desired_non_primary_field_count=186`,
+`compatible_existing_count=0`, `missing_field_count=186`,
+`incompatible_field_count=0`, `safe_for_provisioning=true`, and
+`write_operations=0`.  Five unmanaged blank default rows existed in each
+table, for 25 rows total; they remain outside D3A1 and were not modified.
+
+The local D2A implementation and its focused mock/regression tests remain
+part of the repository.  No credentials, target identifiers, record IDs,
+managed keys, or raw values are recorded here.
 
 The implementation provides `python -m src inspect-feishu-v2 --read-only`.
 It uses the validated `FeishuV2DeliveryConfig` table targets in Phase A order,
@@ -637,9 +645,33 @@ record-write payload appears in the D2A result or normal summary.  Public
 output contains only canonical table keys, field/schema counts, primary and
 readiness states, record/page counts, primary-value presence counts, and
 sanitized blocker/provisioning state including `write_operations=0`.  Phase
-D2B/D3 may perform explicit managed-record normalization/reconciliation only
-after schema readiness is established.  Views, dashboards, cards, deletion,
-and AUTOMATION-001 remain paused or deferred.
+D3A1 may perform only the separate local/mock field-provisioning workflow
+described below.  Record synchronization remains unimplemented; views,
+dashboards, cards, deletion, and AUTOMATION-001 remain paused or deferred.
+
+## FEISHU-004 Phase D3A1 local five-table field provisioning
+
+D3A1 adds a dedicated `python -m src provision-feishu-v2` boundary for
+field-schema planning and explicitly gated apply behavior.  The workflow
+builds the Phase B plan once, authenticates one client once, performs the
+complete five-table field preflight in canonical order, reuses the verified
+FEISHU-002 field compatibility and payload contracts, and never creates the
+existing primary field or the logical technical key.  Dry-run performs five
+logical field-list operations and zero writes.  Apply requires an exact
+`--expected-missing-field-count` confirmation after preflight, creates only
+currently missing fields in Phase B display order, uses the operational
+0.5-second default delay only between successful creates, and rereads all
+five tables before reporting success.
+
+The public plan/result models and normal CLI output contain only canonical
+keys, sanitized counts, readiness/blocker state, and operation counts.  A
+partial apply stops immediately with successful-count/current-table metadata
+and instructs the caller to rerun dry-run before a later apply.  No rollback,
+record read/write, reconciliation, payload generation, deletion, view,
+dashboard, card, option-color, or automation operation is included.  D3A1 is
+a local implementation validated with injected mock transports; it does not
+perform a live apply.  A separate authorized D3A2 live dry-run/apply is still
+required.  AUTOMATION-001 remains paused.
 
 ## 10. FEISHU-004 Phase A acceptance-correction freeze
 
