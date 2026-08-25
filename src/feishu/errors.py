@@ -150,41 +150,57 @@ class FeishuPartialProvisioningError(FeishuRequestError):
 class FeishuV2PartialFieldProvisioningError(FeishuRequestError):
     """Raised after a sanitized partial FEISHU-004 V2 field apply."""
 
-    _CANONICAL_TABLE_KEYS = frozenset(
-        {
-            "theme_decision_overview",
-            "theme_monthly_history",
-            "theme_subgenre_fit",
-            "representative_game_evidence",
-            "metric_definitions_data_quality",
-        }
+    _CANONICAL_TABLE_KEYS = (
+        "theme_decision_overview",
+        "theme_monthly_history",
+        "theme_subgenre_fit",
+        "representative_game_evidence",
+        "metric_definitions_data_quality",
     )
+    _INVALID_STATE = "<invalid>"
 
     def __init__(
         self,
         *,
-        successful_create_request_count: int,
-        completed_table_count: int,
-        current_table_key: str,
-        post_write_verification_started: bool,
+        successful_create_request_count: object,
+        completed_table_count: object,
+        current_table_key: object,
+        post_write_verification_started: object,
     ) -> None:
-        self.successful_create_request_count = successful_create_request_count
-        self.completed_table_count = completed_table_count
-        self.current_table_key = (
-            current_table_key
-            if isinstance(current_table_key, str)
-            and current_table_key in self._CANONICAL_TABLE_KEYS
-            else "<invalid>"
+        safe_current_table_key = self._INVALID_STATE
+        if type(current_table_key) is str and current_table_key in self._CANONICAL_TABLE_KEYS:
+            safe_current_table_key = current_table_key
+
+        maximum_completed_table_count = (
+            self._CANONICAL_TABLE_KEYS.index(safe_current_table_key) + 1
+            if safe_current_table_key != self._INVALID_STATE
+            else None
         )
-        self.post_write_verification_started = post_write_verification_started
+        safe_successful_create_request_count = _safe_partial_count(
+            successful_create_request_count
+        )
+        safe_completed_table_count = _safe_partial_count(
+            completed_table_count,
+            maximum=maximum_completed_table_count,
+        )
+        safe_post_write_verification_started: bool | str = self._INVALID_STATE
+        if type(post_write_verification_started) is bool:
+            safe_post_write_verification_started = post_write_verification_started
+
+        self.successful_create_request_count = safe_successful_create_request_count
+        self.completed_table_count = safe_completed_table_count
+        self.current_table_key = safe_current_table_key
+        self.post_write_verification_started = safe_post_write_verification_started
         super().__init__(
             "FEISHU-004 D3A1 field provisioning stopped after partial creation; "
             "rerun dry-run before any later apply; "
-            f"successful_create_request_count={successful_create_request_count}; "
-            f"completed_table_count={completed_table_count}; "
-            f"current_table_key={self.current_table_key}; "
+            "successful_create_request_count="
+            f"{safe_successful_create_request_count}; "
+            "completed_table_count="
+            f"{safe_completed_table_count}; "
+            f"current_table_key={safe_current_table_key}; "
             "post_write_verification_started="
-            f"{str(post_write_verification_started).lower()}"
+            f"{_safe_bool_or_invalid(safe_post_write_verification_started)}"
         )
 
 
@@ -227,4 +243,16 @@ def _safe_error_count(value: int | None) -> int | str | None:
         return None
     if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
         return value
+    return "<invalid>"
+
+
+def _safe_partial_count(value: object, *, maximum: int | None = None) -> int | str:
+    if type(value) is int and value >= 0 and (maximum is None or value <= maximum):
+        return value
+    return "<invalid>"
+
+
+def _safe_bool_or_invalid(value: bool | str) -> str:
+    if type(value) is bool:
+        return str(value).lower()
     return "<invalid>"

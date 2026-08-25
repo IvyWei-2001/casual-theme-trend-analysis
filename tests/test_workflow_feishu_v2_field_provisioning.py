@@ -13,6 +13,7 @@ from src.config import AppConfig
 from src.feishu.business_contract import CANONICAL_BUSINESS_TABLES
 from src.feishu.business_schema import build_feishu_v2_schema_plan
 from src.feishu.errors import (
+    FeishuHTTPError,
     FeishuV2FieldProvisioningVerificationError,
     FeishuV2PartialFieldProvisioningError,
 )
@@ -97,11 +98,13 @@ class _ProvisioningServer:
         *,
         fail_create_at: int | None = None,
         incompatible_response_at: int | None = None,
+        fail_field_list_at: int | None = None,
         hide_last_field_on_final_read: bool = False,
     ) -> None:
         self.fields_by_key = {key: [_primary_item(key)] for key in CANONICAL_KEYS}
         self.fail_create_at = fail_create_at
         self.incompatible_response_at = incompatible_response_at
+        self.fail_field_list_at = fail_field_list_at
         self.hide_last_field_on_final_read = hide_last_field_on_final_read
         self.create_count = 0
         self.field_list_count = 0
@@ -129,6 +132,8 @@ class _ProvisioningServer:
         key = self._key_for_request(request)
         if request.method == "GET":
             self.field_list_count += 1
+            if self.fail_field_list_at == self.field_list_count:
+                return httpx.Response(503, json={"code": 503})
             fields = self.fields_by_key[key]
             if self.hide_last_field_on_final_read and self.field_list_count > 5:
                 fields = fields[:-1]
@@ -405,18 +410,172 @@ def test_partial_create_is_sanitized_and_rerun_sees_only_remaining_fields() -> N
     assert result.total_created_field_count == 183
 
 
-def test_incompatible_create_response_and_final_reread_are_sanitized() -> None:
+def test_first_create_request_failure_retains_sanitized_request_error() -> None:
+    server = _ProvisioningServer(fail_create_at=1)
+    with pytest.raises(FeishuHTTPError) as error:
+        provision_feishu_v2_fields(
+            _config(),
+            FeishuV2FieldProvisioningRequest(apply=True, expected_missing_field_count=186),
+            transport=server.transport(),
+            sleep=lambda _delay: None,
+        )
+    assert error.value.status_code == 503
+    assert "field_name" not in str(error.value)
+    assert all(private not in str(error.value) for private in (*TABLE_IDS.values(), APP_SECRET))
+    assert server.create_count == 1
+
+
+def test_incompatible_create_response_counts_the_returned_write_and_blocks_rerun() -> None:
     response_server = _ProvisioningServer(incompatible_response_at=1)
-    with pytest.raises(FeishuV2FieldProvisioningVerificationError) as response_error:
+    with pytest.raises(FeishuV2PartialFieldProvisioningError) as response_error:
         provision_feishu_v2_fields(
             _config(),
             FeishuV2FieldProvisioningRequest(apply=True, expected_missing_field_count=186),
             transport=response_server.transport(),
             sleep=lambda _delay: None,
         )
-    assert response_error.value.stage == "create_response"
+    assert response_error.value.successful_create_request_count == 1
+    assert response_error.value.completed_table_count == 0
+    assert response_error.value.current_table_key == CANONICAL_KEYS[0]
+    assert response_error.value.post_write_verification_started is False
     assert response_server.create_count == 1
-    assert _field_create_requests(response_server)
+    assert len(_field_create_requests(response_server)) == 1
+    response_server.requests.clear()
+    response_server.field_list_count = 0
+    response_plan = plan_feishu_v2_field_provisioning(
+        _config(),
+        FeishuV2FieldProvisioningRequest(dry_run=True),
+        transport=response_server.transport(),
+    )
+    assert response_plan.total_incompatible_count == 1
+    assert response_plan.blocker_codes == ("incompatible_existing_fields",)
+    assert _field_create_requests(response_server) == []
+
+
+def test_later_incompatible_create_response_includes_the_current_write() -> None:
+    server = _ProvisioningServer(incompatible_response_at=4)
+    with pytest.raises(FeishuV2PartialFieldProvisioningError) as error:
+        provision_feishu_v2_fields(
+            _config(),
+            FeishuV2FieldProvisioningRequest(apply=True, expected_missing_field_count=186),
+            transport=server.transport(),
+            sleep=lambda _delay: None,
+        )
+    assert error.value.successful_create_request_count == 4
+    assert error.value.completed_table_count == 0
+    assert error.value.current_table_key == CANONICAL_KEYS[0]
+    assert server.create_count == 4
+    assert len(_field_create_requests(server)) == 4
+
+
+def test_sleep_failure_after_intermediate_field_reports_prior_completed_tables() -> None:
+    server = _ProvisioningServer()
+
+    def fail_sleep(_delay: float) -> None:
+        raise RuntimeError("sleep sentinel")
+
+    with pytest.raises(FeishuV2PartialFieldProvisioningError) as error:
+        provision_feishu_v2_fields(
+            _config(),
+            FeishuV2FieldProvisioningRequest(apply=True, expected_missing_field_count=186),
+            transport=server.transport(),
+            sleep=fail_sleep,
+        )
+    assert error.value.successful_create_request_count == 1
+    assert error.value.completed_table_count == 0
+    assert error.value.current_table_key == CANONICAL_KEYS[0]
+
+
+def test_sleep_failure_after_last_field_of_table_counts_that_table() -> None:
+    server = _ProvisioningServer()
+    first_table_field_count = build_feishu_v2_schema_plan().tables[0].non_primary_field_count
+    sleep_count = 0
+
+    def fail_after_first_table(_delay: float) -> None:
+        nonlocal sleep_count
+        sleep_count += 1
+        if sleep_count == first_table_field_count:
+            raise RuntimeError("sleep sentinel")
+
+    with pytest.raises(FeishuV2PartialFieldProvisioningError) as error:
+        provision_feishu_v2_fields(
+            _config(),
+            FeishuV2FieldProvisioningRequest(apply=True, expected_missing_field_count=186),
+            transport=server.transport(),
+            sleep=fail_after_first_table,
+        )
+    assert error.value.successful_create_request_count == first_table_field_count
+    assert error.value.completed_table_count == 1
+    assert error.value.current_table_key == CANONICAL_KEYS[0]
+
+
+def test_partial_error_public_inputs_are_fixed_and_sanitized() -> None:
+    sentinel = "partial-error-secret-sentinel"
+    class _Unprintable:
+        def __repr__(self) -> str:
+            return sentinel
+
+        def __str__(self) -> str:
+            return sentinel
+
+    submitted_values: tuple[object, ...] = (
+        sentinel,
+        APP_ID,
+        APP_SECRET,
+        APP_TOKEN,
+        TENANT_TOKEN,
+        BASE_URL,
+        TABLE_IDS[CANONICAL_KEYS[0]],
+        "private_field_name",
+        _Unprintable(),
+    )
+    for submitted_value in submitted_values:
+        error = FeishuV2PartialFieldProvisioningError(
+            successful_create_request_count=submitted_value,
+            completed_table_count=submitted_value,
+            current_table_key=submitted_value,
+            post_write_verification_started=submitted_value,
+        )
+        rendered = f"{error!s} {error!r}"
+        assert sentinel not in rendered
+        assert all(private_value not in rendered for private_value in submitted_values[:-1])
+
+    invalid_state = FeishuV2PartialFieldProvisioningError(
+        successful_create_request_count=sentinel,
+        completed_table_count=5,
+        current_table_key=CANONICAL_KEYS[0],
+        post_write_verification_started=sentinel,
+    )
+    assert invalid_state.successful_create_request_count == "<invalid>"
+    assert invalid_state.completed_table_count == "<invalid>"
+    assert invalid_state.current_table_key == CANONICAL_KEYS[0]
+    assert invalid_state.post_write_verification_started == "<invalid>"
+
+    valid = FeishuV2PartialFieldProvisioningError(
+        successful_create_request_count=4,
+        completed_table_count=1,
+        current_table_key=CANONICAL_KEYS[0],
+        post_write_verification_started=False,
+    )
+    assert valid.successful_create_request_count == 4
+    assert valid.completed_table_count == 1
+    assert valid.current_table_key == CANONICAL_KEYS[0]
+    assert valid.post_write_verification_started is False
+    assert "successful_create_request_count=4" in str(valid)
+
+
+def test_incompatible_create_response_and_final_reread_are_sanitized() -> None:
+    final_reread_server = _ProvisioningServer(fail_field_list_at=6)
+    with pytest.raises(FeishuV2FieldProvisioningVerificationError) as reread_error:
+        provision_feishu_v2_fields(
+            _config(),
+            FeishuV2FieldProvisioningRequest(apply=True, expected_missing_field_count=186),
+            transport=final_reread_server.transport(),
+            sleep=lambda _delay: None,
+        )
+    assert reread_error.value.stage == "final_reread"
+    assert final_reread_server.create_count == 186
+    assert all(request.method != "DELETE" for request in final_reread_server.requests)
 
     final_server = _ProvisioningServer(hide_last_field_on_final_read=True)
     with pytest.raises(FeishuV2FieldProvisioningVerificationError) as final_error:

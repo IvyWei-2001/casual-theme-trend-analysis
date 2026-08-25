@@ -8,7 +8,10 @@ from src.cli import main
 from src.config import AppConfig
 from src.feishu.business_contract import CANONICAL_BUSINESS_TABLES
 from src.feishu.business_schema import build_feishu_v2_schema_plan
-from src.feishu.errors import FeishuV2PartialFieldProvisioningError
+from src.feishu.errors import (
+    FeishuV2FieldProvisioningVerificationError,
+    FeishuV2PartialFieldProvisioningError,
+)
 from src.workflows.feishu_v2_field_provisioning import (
     FeishuV2ExpectedMissingFieldCountMismatchError,
     FeishuV2FieldProvisioningPlan,
@@ -197,3 +200,23 @@ def test_cli_maps_count_and_partial_blockers_to_sanitized_exit_codes(
     captured = capsys.readouterr()
     assert "successful_create_request_count=3" in captured.err
     assert "table_id" not in captured.err
+
+
+def test_cli_maps_final_verification_to_exit_code_six(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr("src.cli.load_config", lambda: AppConfig())
+    monkeypatch.setattr("src.cli.configure_logging", lambda _level: None)
+    monkeypatch.setattr(
+        "src.cli.provision_feishu_v2_fields",
+        lambda config, request: (_ for _ in ()).throw(
+            FeishuV2FieldProvisioningVerificationError(stage="final_schema")
+        ),
+    )
+
+    assert main(["provision-feishu-v2", "--apply", "--expected-missing-field-count", "186"]) == 6
+    captured = capsys.readouterr()
+    assert "stage=final_schema" in captured.err
+    assert captured.out == ""
+    assert APP_SECRET not in captured.err

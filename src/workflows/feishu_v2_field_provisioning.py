@@ -1087,6 +1087,17 @@ def _raise_partial_if_needed(
     ) from None
 
 
+def _completed_table_count_after_create(
+    *,
+    table_index: int,
+    inspection: _TableInspection,
+    created_count: int,
+) -> int:
+    if created_count == len(inspection.missing_fields):
+        return table_index + 1
+    return table_index
+
+
 def _validate_create_delay(create_delay_seconds: float) -> None:
     if (
         isinstance(create_delay_seconds, bool)
@@ -1225,21 +1236,27 @@ def provision_feishu_v2_fields(
                             "FEISHU-004 D3A1 field creation failed"
                         ) from None
 
-                    if compare_field_compatibility(created_field, desired_field) is not None:
-                        verification_error = FeishuV2FieldProvisioningVerificationError(
-                            stage="create_response"
-                        )
-                        if successful_create_request_count:
-                            raise FeishuV2PartialFieldProvisioningError(
-                                successful_create_request_count=successful_create_request_count,
-                                completed_table_count=table_index,
-                                current_table_key=inspection.table_plan.key,
-                                post_write_verification_started=False,
-                            ) from None
-                        raise verification_error
-
                     successful_create_request_count += 1
                     created_counts[table_index] += 1
+                    try:
+                        incompatible_response = compare_field_compatibility(
+                            created_field,
+                            desired_field,
+                        )
+                    except Exception:
+                        raise FeishuV2PartialFieldProvisioningError(
+                            successful_create_request_count=successful_create_request_count,
+                            completed_table_count=table_index,
+                            current_table_key=inspection.table_plan.key,
+                            post_write_verification_started=False,
+                        ) from None
+                    if incompatible_response is not None:
+                        raise FeishuV2PartialFieldProvisioningError(
+                            successful_create_request_count=successful_create_request_count,
+                            completed_table_count=table_index,
+                            current_table_key=inspection.table_plan.key,
+                            post_write_verification_started=False,
+                        ) from None
                     if successful_create_request_count < before_plan.total_missing_count:
                         try:
                             sleep(create_delay_seconds)
@@ -1247,7 +1264,11 @@ def provision_feishu_v2_fields(
                             if successful_create_request_count:
                                 raise FeishuV2PartialFieldProvisioningError(
                                     successful_create_request_count=successful_create_request_count,
-                                    completed_table_count=table_index,
+                                    completed_table_count=_completed_table_count_after_create(
+                                        table_index=table_index,
+                                        inspection=inspection,
+                                        created_count=created_counts[table_index],
+                                    ),
                                     current_table_key=inspection.table_plan.key,
                                     post_write_verification_started=False,
                                 ) from None
