@@ -26,6 +26,7 @@ from src.feishu.errors import (
     FeishuRecordIntegrityError,
 )
 from src.feishu.models import FeishuSyncRecord
+from src.workflows.errors import WorkflowError
 from src.workflows.feishu_v2_projection import (
     FeishuV2ProjectedTableCounts,
     FeishuV2StoredProjectionRequest,
@@ -38,6 +39,7 @@ from src.workflows.feishu_v2_record_dry_run import (
     FeishuV2RecordDryRunSchemaError,
     format_feishu_v2_record_dry_run_summary,
     run_feishu_v2_record_dry_run,
+    validate_feishu_v2_record_dry_run_summary,
 )
 from tests.test_feishu_v2_projection import _sources
 
@@ -64,6 +66,8 @@ def _config(**overrides: object) -> AppConfig:
         "feishu_app_secret": APP_SECRET,
         "feishu_bitable_app_token": APP_TOKEN,
         "feishu_timeout_seconds": 5,
+        "database_path": Path("data/synthetic.duckdb"),
+        "sensor_tower_scope_name": "synthetic_scope",
         "feishu_v2_decision_table_id": TABLE_IDS["theme_decision_overview"],
         "feishu_v2_monthly_history_table_id": TABLE_IDS["theme_monthly_history"],
         "feishu_v2_subgenre_fit_table_id": TABLE_IDS["theme_subgenre_fit"],
@@ -104,7 +108,7 @@ def _field_items(table_key: str) -> list[dict[str, object]]:
 
 
 class _MockFeishuServer:
-    """Verified GET-only endpoint double with optional multi-page records."""
+    """Verified auth plus field/record GET double with no mutation endpoints."""
 
     def __init__(
         self,
@@ -226,13 +230,24 @@ def _projection_result(
     )
 
 
-def _request(tmp_path: Path) -> FeishuV2RecordDryRunRequest:
+def _request(
+    tmp_path: Path,
+    *,
+    config: AppConfig | None = None,
+    scope_name: str | None = None,
+    database_path: Path | None = None,
+) -> FeishuV2RecordDryRunRequest:
+    configured = _config() if config is None else config
     projection_request = FeishuV2StoredProjectionRequest(
-        scope_name="synthetic_scope",
+        scope_name=(
+            configured.sensor_tower_scope_name if scope_name is None else scope_name
+        ),
         history_start_month="2026-07",
         history_end_month="2026-07",
         decision_month="2026-07",
-        database_path=tmp_path / "synthetic.duckdb",
+        database_path=(
+            configured.database_path if database_path is None else database_path
+        ),
         plan_only=False,
     )
     return FeishuV2RecordDryRunRequest(projection_request=projection_request)
@@ -328,9 +343,10 @@ def _run(
 ) -> Any:
     projection = _projection()
     _patch_projection(monkeypatch, projection)
+    selected_config = _config() if config is None else config
     return run_feishu_v2_record_dry_run(
-        _config() if config is None else config,
-        _request(tmp_path),
+        selected_config,
+        _request(tmp_path, config=selected_config),
         current_utc=CURRENT_UTC,
         transport=server.transport(),
     )
@@ -338,9 +354,11 @@ def _run(
 
 def test_cli_help_requires_explicit_read_only_dry_run_and_rejects_apply() -> None:
     help_text = cli_module.build_parser().format_help()
-    assert "sync-feishu-v2" in help_text
-    assert "read-only" in help_text
-    assert "GET-only" in help_text
+    normalized_help = " ".join(help_text.split())
+    assert "sync-feishu-v2" in normalized_help
+    assert "read-only" in normalized_help
+    assert "authentication plus field/record GET requests" in normalized_help
+    assert "no mutation endpoints are supported" in normalized_help
 
     with pytest.raises(SystemExit):
         cli_module.build_parser().parse_args(["sync-feishu-v2"])
@@ -391,7 +409,7 @@ def test_cli_maps_dry_run_errors_to_categorized_exit_codes(
     assert cli_module.main(["sync-feishu-v2", "--dry-run"]) == expected_exit_code
 
 
-def test_dry_run_uses_one_token_and_only_get_field_and_record_requests(
+def test_dry_run_uses_one_auth_post_and_field_record_get_requests(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
@@ -498,11 +516,96 @@ def test_duplicate_configured_table_ids_fail_before_projection_or_network(
     with pytest.raises(FeishuConfigurationError):
         run_feishu_v2_record_dry_run(
             duplicate_config,
-            _request(tmp_path),
+            _request(tmp_path, config=duplicate_config),
             current_utc=CURRENT_UTC,
             transport=server.transport(),
         )
     assert server.requests == []
+
+
+def test_projection_scope_mismatch_fails_before_d1_and_network(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    config = _config()
+    request = _request(tmp_path, config=config, scope_name="different_scope")
+    server = _MockFeishuServer({key: [] for key in TABLE_IDS}, paginate_records=False)
+    monkeypatch.setattr(
+        workflow_module,
+        "run_feishu_v2_stored_projection_workflow",
+        lambda *_args, **_kwargs: pytest.fail("D1 must not run after source mismatch"),
+    )
+
+    with pytest.raises(WorkflowError) as error:
+        run_feishu_v2_record_dry_run(
+            config,
+            request,
+            current_utc=CURRENT_UTC,
+            transport=server.transport(),
+        )
+
+    assert config.sensor_tower_scope_name not in str(error.value)
+    assert request.projection_request.scope_name not in str(error.value)
+    assert server.requests == []
+
+
+def test_projection_database_mismatch_fails_before_d1_and_network(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    configured_path = tmp_path / "configured" / "synthetic.duckdb"
+    requested_path = tmp_path / "requested" / "synthetic.duckdb"
+    config = _config(database_path=configured_path)
+    request = _request(tmp_path, config=config, database_path=requested_path)
+    server = _MockFeishuServer({key: [] for key in TABLE_IDS}, paginate_records=False)
+    monkeypatch.setattr(
+        workflow_module,
+        "run_feishu_v2_stored_projection_workflow",
+        lambda *_args, **_kwargs: pytest.fail("D1 must not run after path mismatch"),
+    )
+
+    with pytest.raises(WorkflowError) as error:
+        run_feishu_v2_record_dry_run(
+            config,
+            request,
+            current_utc=CURRENT_UTC,
+            transport=server.transport(),
+        )
+
+    assert str(configured_path) not in str(error.value)
+    assert str(requested_path) not in str(error.value)
+    assert server.requests == []
+
+
+def test_equivalent_normalized_database_paths_are_accepted(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    projection = _projection()
+    configured_path = tmp_path / "nested" / ".." / "synthetic.duckdb"
+    requested_path = tmp_path / "synthetic.duckdb"
+    config = _config(database_path=configured_path)
+    request = _request(tmp_path, config=config, database_path=requested_path)
+    server = _MockFeishuServer(_mixed_records(projection), paginate_records=False)
+    calls = _patch_projection(monkeypatch, projection)
+
+    summary = run_feishu_v2_record_dry_run(
+        config,
+        request,
+        current_utc=CURRENT_UTC,
+        transport=server.transport(),
+    )
+
+    assert len(calls) == 1
+    assert sum(
+        request.method == "POST"
+        and request.url.path.endswith("/tenant_access_token/internal")
+        for request in server.requests
+    ) == 1
+    assert summary.field_write_operations == 0
+    assert summary.record_write_operations == 0
+    assert summary.delete_operations == 0
+    assert server.mutation_requests == []
 
 
 def test_summary_counts_are_dynamic_and_blank_records_are_preserved(
@@ -733,6 +836,94 @@ def test_record_response_order_does_not_change_plan_or_summary(
     second = _run(monkeypatch, tmp_path, second_server)
 
     assert first == second
+
+
+def test_summary_validator_rejects_forged_source_schema_version(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    summary = _run(
+        monkeypatch,
+        tmp_path,
+        _MockFeishuServer(_mixed_records(_projection()), paginate_records=False),
+    )
+    object.__setattr__(summary, "source_schema_version", 8)
+
+    with pytest.raises(WorkflowError) as error:
+        validate_feishu_v2_record_dry_run_summary(summary)
+
+    assert str(error.value) == (
+        "FEISHU-004 D3B1 summary source schema version is invalid"
+    )
+
+
+def test_summary_validator_rejects_table_count_forgery_against_c2_plan(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    summary = _run(
+        monkeypatch,
+        tmp_path,
+        _MockFeishuServer(_mixed_records(_projection()), paginate_records=False),
+    )
+    object.__setattr__(summary.tables[0], "create_count", summary.tables[0].create_count + 1)
+
+    with pytest.raises(WorkflowError) as error:
+        validate_feishu_v2_record_dry_run_summary(summary)
+
+    assert str(error.value) == "FEISHU-004 D3B1 table summary does not match plan"
+
+
+def test_summary_validator_rejects_table_blocker_forgery_against_c2_plan(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    summary = _run(
+        monkeypatch,
+        tmp_path,
+        _MockFeishuServer(_mixed_records(_projection()), paginate_records=False),
+    )
+    object.__setattr__(summary.tables[0], "blocker_codes", ("stale_managed_records",))
+    object.__setattr__(summary.tables[0], "safety_gate_result", "blocked")
+
+    with pytest.raises(WorkflowError) as error:
+        validate_feishu_v2_record_dry_run_summary(summary)
+
+    assert str(error.value) == "FEISHU-004 D3B1 table summary does not match plan"
+
+
+def test_summary_validator_rejects_aggregate_safety_forgery_against_c2_plan(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    summary = _run(
+        monkeypatch,
+        tmp_path,
+        _MockFeishuServer(_mixed_records(_projection()), paginate_records=False),
+    )
+    object.__setattr__(summary, "safety_gate_result", "blocked")
+
+    with pytest.raises(WorkflowError) as error:
+        validate_feishu_v2_record_dry_run_summary(summary)
+
+    assert str(error.value) == "FEISHU-004 D3B1 summary does not match plan"
+
+
+def test_summary_validator_rejects_forged_private_reconciliation_plan(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    summary = _run(
+        monkeypatch,
+        tmp_path,
+        _MockFeishuServer(_mixed_records(_projection()), paginate_records=False),
+    )
+    object.__setattr__(summary, "reconciliation_plan", object())
+
+    with pytest.raises(WorkflowError) as error:
+        validate_feishu_v2_record_dry_run_summary(summary)
+
+    assert str(error.value) == "FEISHU-004 D3B1 reconciliation plan is invalid"
 
 
 def test_repeated_record_page_token_fails_before_any_mutation(

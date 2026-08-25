@@ -425,13 +425,21 @@ def build_parser() -> argparse.ArgumentParser:
     )
     v2_record_parser = subparsers.add_parser(
         "sync-feishu-v2",
-        help="GET-only read-only FEISHU-004 five-table business-record synchronization dry-run",
+        help=(
+            "read-only FEISHU-004 five-table business-record dry-run using "
+            "authentication plus field/record GET requests; no mutation endpoints "
+            "are supported"
+        ),
     )
     v2_record_parser.add_argument(
         "--dry-run",
         required=True,
         action="store_true",
-        help="required explicit GET-only dry-run; no field, record, or delete writes are supported",
+        help=(
+            "required explicit read-only dry-run using authentication plus "
+            "field/record GET requests; no field, record, or delete mutation "
+            "endpoints are supported"
+        ),
     )
     v2_record_parser.add_argument(
         "--history-start",

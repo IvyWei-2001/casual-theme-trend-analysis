@@ -1,7 +1,8 @@
 """Read-only FEISHU-004 Phase D3B1 business-record synchronization.
 
 The workflow composes the accepted D1 stored projection, D2A schema
-inspection, Feishu GET-only record pagination, and pure C2 reconciliation.
+inspection, authenticated field/record GET requests, and pure C2
+reconciliation.  No mutation endpoints are supported.
 It intentionally has no record-write or delete path.  The public result and
 formatter retain only sanitized counts; private projection and plan state is
 available only to the workflow boundary and focused tests.
@@ -9,8 +10,10 @@ available only to the workflow boundary and focused tests.
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field
 from datetime import date, datetime
+from pathlib import Path
 from typing import Final, Literal
 
 import httpx
@@ -36,6 +39,7 @@ from ..feishu.errors import (
     FeishuRequestError,
     FeishuSchemaIntegrityError,
 )
+from ..storage import CURRENT_SCHEMA_VERSION
 from .errors import WorkflowError
 from .feishu_v2_projection import (
     FeishuV2StoredProjectionRequest,
@@ -60,6 +64,39 @@ _RECONCILIATION_BLOCKER_CODES: Final[tuple[str, ...]] = (
 )
 _SAFETY_GATE_RESULTS: Final[frozenset[str]] = frozenset({"passed", "blocked"})
 SafetyGateResult = Literal["passed", "blocked"]
+
+
+def _normalized_local_path(path: Path) -> str:
+    """Normalize a local path without creating, opening, or changing files."""
+
+    return os.path.normcase(str(path.expanduser().resolve(strict=False)))
+
+
+def _validate_projection_source(
+    config: AppConfig,
+    projection_request: FeishuV2StoredProjectionRequest,
+) -> None:
+    """Require D1 to read the same configured source as the dry-run boundary."""
+
+    if projection_request.scope_name != config.sensor_tower_scope_name:
+        raise WorkflowError(
+            "FEISHU-004 D3B1 projection source does not match configured source"
+        )
+    if projection_request.database_path is None:
+        raise WorkflowError(
+            "FEISHU-004 D3B1 projection database does not match configured source"
+        )
+    try:
+        request_path = _normalized_local_path(projection_request.database_path)
+        configured_path = _normalized_local_path(config.database_path)
+    except (OSError, RuntimeError, ValueError):
+        raise WorkflowError(
+            "FEISHU-004 D3B1 projection database does not match configured source"
+        ) from None
+    if request_path != configured_path:
+        raise WorkflowError(
+            "FEISHU-004 D3B1 projection database does not match configured source"
+        )
 
 
 class FeishuV2RecordDryRunError(FeishuError):
@@ -249,11 +286,14 @@ def run_feishu_v2_record_dry_run(
     current_utc: datetime | date | None = None,
     transport: httpx.BaseTransport | None = None,
 ) -> FeishuV2RecordDryRunSummary:
-    """Run D1, complete D2A schema preflight, and pure C2 planning with GETs only."""
+    """Run D1 and pure C2 planning with authentication plus field/record GET
+    requests; no mutation endpoints are supported.
+    """
 
     if not isinstance(config, AppConfig):
         raise WorkflowError("FEISHU-004 D3B1 requires a validated AppConfig")
     validate_feishu_v2_record_dry_run_request(request)
+    _validate_projection_source(config, request.projection_request)
 
     try:
         delivery_config = config.build_feishu_v2_delivery_config()
@@ -568,17 +608,34 @@ def _validate_summary(summary: FeishuV2RecordDryRunSummary) -> None:
     if (
         isinstance(summary.source_schema_version, bool)
         or not isinstance(summary.source_schema_version, int)
-        or summary.source_schema_version < 1
+        or summary.source_schema_version != CURRENT_SCHEMA_VERSION
     ):
         raise WorkflowError("FEISHU-004 D3B1 summary source schema version is invalid")
     if summary.table_count != len(_CANONICAL_TABLE_KEYS):
         raise WorkflowError("FEISHU-004 D3B1 summary table count is invalid")
-    if not isinstance(summary.tables, tuple) or tuple(
-        table.table_key for table in summary.tables
-    ) != _CANONICAL_TABLE_KEYS:
+    if not isinstance(summary.tables, tuple):
+        raise WorkflowError("FEISHU-004 D3B1 summary table summaries are invalid")
+    if any(
+        not isinstance(table, FeishuV2TableRecordDryRunSummary)
+        for table in summary.tables
+    ):
+        raise WorkflowError("FEISHU-004 D3B1 summary table summaries are invalid")
+    if tuple(table.table_key for table in summary.tables) != _CANONICAL_TABLE_KEYS:
         raise WorkflowError("FEISHU-004 D3B1 summary table order is invalid")
     for table in summary.tables:
         _validate_table_summary(table)
+    if summary.invalid_key_count != 0:
+        raise WorkflowError("FEISHU-004 D3B1 summary invalid-key count is unsupported")
+    if not isinstance(summary.reconciliation_plan, FeishuV2BusinessReconciliationPlan):
+        raise WorkflowError("FEISHU-004 D3B1 reconciliation plan is invalid")
+    try:
+        validated_plan = validate_feishu_v2_business_reconciliation_plan(
+            summary.reconciliation_plan
+        )
+    except Exception:
+        raise WorkflowError("FEISHU-004 D3B1 reconciliation plan is invalid") from None
+    _validate_summary_table_plan_consistency(summary, validated_plan)
+    _validate_summary_aggregate_plan_consistency(summary, validated_plan)
     count_fields = (
         "desired_record_count",
         "current_record_count",
@@ -634,8 +691,65 @@ def _validate_summary(summary: FeishuV2RecordDryRunSummary) -> None:
         or summary.delete_operations != 0
     ):
         raise WorkflowError("FEISHU-004 D3B1 summary reports an unsupported mutation")
-    if not isinstance(summary.reconciliation_plan, FeishuV2BusinessReconciliationPlan):
-        raise WorkflowError("FEISHU-004 D3B1 reconciliation plan is invalid")
+
+
+def _validate_summary_table_plan_consistency(
+    summary: FeishuV2RecordDryRunSummary,
+    plan: FeishuV2BusinessReconciliationPlan,
+) -> None:
+    fields = (
+        ("table_key", "table_key"),
+        ("desired_record_count", "desired_record_count"),
+        ("current_record_count", "current_record_count"),
+        ("managed_record_count", "managed_record_count"),
+        ("unmanaged_blank_count", "unmanaged_blank_count"),
+        ("unmanaged_nonblank_count", "unmanaged_nonblank_count"),
+        ("create_count", "create_count"),
+        ("update_count", "update_count"),
+        ("unchanged_count", "unchanged_count"),
+        ("stale_managed_record_count", "stale_managed_record_count"),
+        ("duplicate_managed_key_count", "duplicate_managed_key_group_count"),
+        ("blocker_codes", "blocker_codes"),
+    )
+    for table_summary, table_plan in zip(summary.tables, plan.table_plans, strict=True):
+        if any(
+            getattr(table_summary, summary_field)
+            != getattr(table_plan, plan_field)
+            for summary_field, plan_field in fields
+        ):
+            raise WorkflowError("FEISHU-004 D3B1 table summary does not match plan")
+        expected_safety = "passed" if table_plan.is_safe_to_apply else "blocked"
+        if table_summary.safety_gate_result != expected_safety:
+            raise WorkflowError("FEISHU-004 D3B1 table summary does not match plan")
+
+
+def _validate_summary_aggregate_plan_consistency(
+    summary: FeishuV2RecordDryRunSummary,
+    plan: FeishuV2BusinessReconciliationPlan,
+) -> None:
+    fields = (
+        ("table_count", "table_count"),
+        ("desired_record_count", "desired_record_count"),
+        ("current_record_count", "current_record_count"),
+        ("managed_record_count", "managed_record_count"),
+        ("unmanaged_blank_count", "unmanaged_blank_count"),
+        ("unmanaged_nonblank_count", "unmanaged_nonblank_count"),
+        ("create_count", "create_count"),
+        ("update_count", "update_count"),
+        ("unchanged_count", "unchanged_count"),
+        ("stale_managed_record_count", "stale_managed_record_count"),
+        ("duplicate_managed_key_count", "duplicate_managed_key_group_count"),
+        ("blocked_table_count", "blocked_table_count"),
+        ("blocker_codes", "blocker_codes"),
+    )
+    if any(
+        getattr(summary, summary_field) != getattr(plan, plan_field)
+        for summary_field, plan_field in fields
+    ):
+        raise WorkflowError("FEISHU-004 D3B1 summary does not match plan")
+    expected_safety = "passed" if plan.is_safe_to_apply else "blocked"
+    if summary.safety_gate_result != expected_safety:
+        raise WorkflowError("FEISHU-004 D3B1 summary does not match plan")
 
 
 def _format_blocker_codes(codes: tuple[str, ...]) -> str:
