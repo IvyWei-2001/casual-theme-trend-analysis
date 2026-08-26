@@ -1037,8 +1037,26 @@ def _execute_write_operations(
         else:
             updated_count += result.record_count
         completed_operations_by_table[operation.table_key] += 1
+        accounting = _WriteAccounting(
+            successful_write_request_count=successful_request_count,
+            successful_record_count=successful_record_count,
+            created_count=created_count,
+            updated_count=updated_count,
+        )
         if index < len(operations) - 1:
-            sleep(write_delay_seconds)
+            try:
+                sleep(write_delay_seconds)
+            except BaseException as error:
+                completed_table_count = sum(
+                    completed_operations_by_table[table_key] == total_operations_by_table[table_key]
+                    for table_key in _CANONICAL_TABLE_KEYS
+                )
+                _raise_partial_write_error(
+                    operation=operations[index + 1],
+                    error=error,
+                    accounting=accounting,
+                    completed_table_count=completed_table_count,
+                )
     return _WriteAccounting(
         successful_write_request_count=successful_request_count,
         successful_record_count=successful_record_count,

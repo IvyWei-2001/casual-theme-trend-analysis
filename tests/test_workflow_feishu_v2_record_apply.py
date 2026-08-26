@@ -932,6 +932,73 @@ def test_partial_failure_reports_sanitized_aggregate_state_without_reread(
     assert sleeps == [0.5]
 
 
+@pytest.mark.parametrize(
+    ("sleep_error_type", "sleep_error_text"),
+    (
+        (RuntimeError, "synthetic inter-batch sleep failure"),
+        (KeyboardInterrupt, "synthetic keyboard interrupt during sleep"),
+    ),
+)
+def test_inter_batch_sleep_failure_reports_partial_write_and_stops(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    sleep_error_type: type[BaseException],
+    sleep_error_text: str,
+) -> None:
+    projection = _projection()
+    config = _config(feishu_v2_write_batch_size=2)
+    server = _ApplyFeishuServer(_empty_records())
+    request, dry_summary = _dry_run_expected_state(
+        monkeypatch,
+        tmp_path,
+        server,
+        projection,
+        config=config,
+    )
+    assert dry_summary.create_count > 2
+    sleeps: list[float] = []
+
+    def fail_sleep(delay: float) -> None:
+        sleeps.append(delay)
+        raise sleep_error_type(sleep_error_text)
+
+    with pytest.raises(FeishuV2RecordApplyPartialError) as caught:
+        run_feishu_v2_record_apply(
+            config,
+            request,
+            current_utc=CURRENT_UTC,
+            transport=server.transport(),
+            sleep=fail_sleep,
+        )
+
+    error = caught.value
+    assert len(server.mutation_requests) == 1
+    assert server.mutation_count == 1
+    assert len(server.mutation_operations) == 1
+    first_successful_record_count = server.mutation_operations[0][2]
+    assert error.successful_write_request_count == 1
+    assert error.successful_record_count == first_successful_record_count
+    assert error.current_table_key == "theme_monthly_history"
+    assert error.operation_stage == "record_create"
+    assert error.final_reread_started is False
+    assert sleeps == [0.5]
+
+    first_mutation_index = next(
+        index for index, event in enumerate(server.events) if event.startswith("mutation")
+    )
+    assert server.events[first_mutation_index + 1 :] == []
+    assert sum(event.startswith("records:") for event in server.events) == len(
+        CANONICAL_BUSINESS_TABLES
+    )
+
+    rendered = str(error)
+    assert sleep_error_text not in rendered
+    assert "ctta:v2:" not in rendered
+    assert "created-" not in rendered
+    for private_value in (APP_ID, APP_SECRET, APP_TOKEN, TENANT_TOKEN, *TABLE_IDS.values()):
+        assert private_value not in rendered
+
+
 def test_final_reread_and_convergence_are_distinct_and_noop_apply_is_write_free(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
