@@ -17,7 +17,7 @@ from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from hashlib import sha256
 from types import MappingProxyType
-from typing import Final, Literal
+from typing import Final, Literal, NoReturn
 
 from .business_contract import (
     CANONICAL_BUSINESS_TABLES,
@@ -96,6 +96,26 @@ _BLOCKER_CODE_ORDER: Final[tuple[MigrationBlockerCode, ...]] = (
     "stale_managed_records",
     "missing_managed_records",
     "invalid_or_conflicting_records",
+)
+_TABLE_COUNT_FIELDS: Final[tuple[str, ...]] = (
+    "desired_record_count",
+    "current_record_count",
+    "primary_text_field_count",
+    "compatible_technical_key_field_count",
+    "missing_technical_key_field_count",
+    "incompatible_technical_key_field_count",
+    "legacy_managed_count",
+    "technical_key_copied_title_pending_count",
+    "migrated_managed_count",
+    "title_drift_count",
+    "unmanaged_blank_count",
+    "unmanaged_nonblank_count",
+    "invalid_count",
+    "conflict_count",
+    "duplicate_managed_key_count",
+    "planned_field_create_count",
+    "planned_record_update_count",
+    "unchanged_count",
 )
 
 
@@ -564,6 +584,11 @@ class FeishuV2PrimaryMigrationTablePlan:
     records: tuple[FeishuV2PrimaryMigrationRecord, ...] = field(repr=False)
     planned_updates: tuple[FeishuV2PrimaryMigrationUpdate, ...] = field(repr=False)
     technical_key_field_count: int = field(default=1, repr=False)
+    incompatible_existing_field_count: int = field(default=0, repr=False)
+    expected_records: tuple[FeishuV2ProjectedRecord, ...] = field(
+        default=(),
+        repr=False,
+    )
 
     def __post_init__(self) -> None:
         if self.table_key not in _CANONICAL_TABLE_KEY_SET:
@@ -588,6 +613,7 @@ class FeishuV2PrimaryMigrationTablePlan:
             "planned_record_update_count",
             "unchanged_count",
             "technical_key_field_count",
+            "incompatible_existing_field_count",
         )
         if any(
             isinstance(getattr(self, name), bool)
@@ -617,6 +643,35 @@ class FeishuV2PrimaryMigrationTablePlan:
         if self.technical_key_field_count < self.compatible_technical_key_field_count:
             raise FeishuSourceValidationError(
                 "primary migration technical-key count is inconsistent"
+            )
+        if not isinstance(self.expected_records, tuple) or any(
+            not isinstance(record, FeishuV2ProjectedRecord)
+            for record in self.expected_records
+        ):
+            raise FeishuSourceValidationError(
+                "primary migration expected records are invalid"
+            )
+        if len(self.expected_records) != self.desired_record_count:
+            raise FeishuSourceValidationError(
+                "primary migration desired count is inconsistent"
+            )
+        expected_keys = [record.managed_key for record in self.expected_records]
+        if len(set(expected_keys)) != len(expected_keys) or any(
+            record.table_key != self.table_key
+            or not is_valid_feishu_v2_managed_key(
+                record.managed_key,
+                expected_table_key=self.table_key,
+            )
+            for record in self.expected_records
+        ):
+            raise FeishuSourceValidationError(
+                "primary migration expected record relationship is invalid"
+            )
+        if (
+            self.incompatible_existing_field_count > 0
+        ) != ("incompatible_existing_fields" in self.blocker_codes):
+            raise FeishuSourceValidationError(
+                "primary migration existing-field blocker is inconsistent"
             )
         if self.missing_technical_key_field_count and self.technical_key_field_count != 0:
             raise FeishuSourceValidationError(
@@ -858,12 +913,7 @@ def _classify_table_records(
     return tuple(
         sorted(
             classified,
-            key=lambda item: (
-                item.expected_record.managed_key
-                if item.expected_record is not None
-                else "~unmanaged~",
-                item.record_id,
-            ),
+            key=_primary_migration_record_sort_key,
         )
     )
 
@@ -958,6 +1008,11 @@ def _table_plan(
         records=classified,
         planned_updates=updates,
         technical_key_field_count=inspection.technical_key_field_count,
+        incompatible_existing_field_count=(
+            len(inspection.business_schema_plan.missing_field_names)
+            + len(inspection.business_schema_plan.incompatible_fields)
+        ),
+        expected_records=tuple(table_projection.records),
     )
 
 
@@ -970,6 +1025,19 @@ def _group_by_managed_key(
         if key is not None:
             grouped.setdefault(key, []).append(record)
     return MappingProxyType({key: tuple(value) for key, value in grouped.items()})
+
+
+def _primary_migration_record_sort_key(
+    record: FeishuV2PrimaryMigrationRecord,
+) -> tuple[str, str]:
+    """Return the canonical execution-order key for one classified record."""
+
+    return (
+        record.expected_record.managed_key
+        if record.expected_record is not None
+        else "~unmanaged~",
+        record.record_id,
+    )
 
 
 def build_feishu_v2_primary_migration_plan(
@@ -1063,18 +1131,17 @@ def _private_plan_document(
 
     tables: list[dict[str, object]] = []
     for table_plan in plan.table_plans:
-        records = sorted(
-            table_plan.records,
-            key=lambda item: (
-                item.record_id,
-                item.state.value,
-                item.technical_key_value or "",
-                item.primary_value or "",
-            ),
-        )
+        records = table_plan.records
         tables.append(
             {
                 "table_key": table_plan.table_key,
+                "counts": {
+                    field_name: getattr(table_plan, field_name)
+                    for field_name in _TABLE_COUNT_FIELDS
+                },
+                "incompatible_existing_field_count": (
+                    table_plan.incompatible_existing_field_count
+                ),
                 "field_create_operations": [
                     {
                         "field_name": FEISHU_V2_TECHNICAL_KEY_FIELD_NAME,
@@ -1114,6 +1181,15 @@ def _private_plan_document(
                     }
                     for item in records
                 ],
+                "expected_records": [
+                    {
+                        "record_type": item.record_type,
+                        "managed_key": item.managed_key,
+                        "record_name": item.record_name,
+                        "fields": dict(item.fields),
+                    }
+                    for item in table_plan.expected_records
+                ],
                 "record_actions": [
                     {
                         "record_id": action.record_id,
@@ -1125,10 +1201,7 @@ def _private_plan_document(
                             FEISHU_V2_TECHNICAL_KEY_FIELD_NAME,
                         ],
                     }
-                    for action in sorted(
-                        table_plan.planned_updates,
-                        key=lambda item: item.record_id,
-                    )
+                    for action in table_plan.planned_updates
                 ],
                 "blocker_codes": list(table_plan.blocker_codes),
             }
@@ -1148,8 +1221,7 @@ def compute_feishu_v2_primary_migration_fingerprint(
 ) -> str:
     """Return the private, response-order-independent migration digest."""
 
-    if not isinstance(plan, FeishuV2PrimaryMigrationPlan):
-        raise FeishuSourceValidationError("primary migration plan is invalid")
+    validate_feishu_v2_primary_migration_plan(plan)
     document = json.dumps(
         _private_plan_document(plan),
         ensure_ascii=False,
@@ -1159,13 +1231,349 @@ def compute_feishu_v2_primary_migration_fingerprint(
     return sha256(document.encode("utf-8")).hexdigest()
 
 
+def _invalid_primary_migration_plan() -> NoReturn:
+    raise FeishuSourceValidationError("primary migration plan is invalid")
+
+
+def _validate_expected_record_for_table(
+    record: object,
+    *,
+    table_key: str,
+) -> FeishuV2ProjectedRecord:
+    if not isinstance(record, FeishuV2ProjectedRecord):
+        _invalid_primary_migration_plan()
+    if record.table_key != table_key:
+        _invalid_primary_migration_plan()
+    if not isinstance(record.record_type, (str, type(None))):
+        _invalid_primary_migration_plan()
+    if not isinstance(record.source_identity, tuple):
+        _invalid_primary_migration_plan()
+    if not isinstance(record.managed_key, str) or not is_valid_feishu_v2_managed_key(
+        record.managed_key,
+        expected_table_key=table_key,
+    ):
+        _invalid_primary_migration_plan()
+    if not isinstance(record.record_name, str) or not record.record_name.strip():
+        _invalid_primary_migration_plan()
+    if not isinstance(record.fields, Mapping):
+        _invalid_primary_migration_plan()
+    return record
+
+
+def _validate_primary_migration_table_plan(
+    table_plan: object,
+) -> FeishuV2PrimaryMigrationTablePlan:
+    if not isinstance(table_plan, FeishuV2PrimaryMigrationTablePlan):
+        _invalid_primary_migration_plan()
+    if table_plan.table_key not in _CANONICAL_TABLE_KEY_SET:
+        _invalid_primary_migration_plan()
+    if not isinstance(table_plan.blocker_codes, tuple) or table_plan.blocker_codes != tuple(
+        code
+        for code in _BLOCKER_CODE_ORDER
+        if code in table_plan.blocker_codes
+    ):
+        _invalid_primary_migration_plan()
+    if any(
+        isinstance(getattr(table_plan, field_name), bool)
+        or not isinstance(getattr(table_plan, field_name), int)
+        or getattr(table_plan, field_name) < 0
+        for field_name in (
+            *_TABLE_COUNT_FIELDS,
+            "technical_key_field_count",
+            "incompatible_existing_field_count",
+        )
+    ):
+        _invalid_primary_migration_plan()
+    if table_plan.primary_text_field_count != 1:
+        _invalid_primary_migration_plan()
+    if not isinstance(table_plan.expected_records, tuple) or not isinstance(
+        table_plan.records,
+        tuple,
+    ) or not isinstance(table_plan.planned_updates, tuple):
+        _invalid_primary_migration_plan()
+
+    expected_by_key: dict[str, FeishuV2ProjectedRecord] = {}
+    expected_names: set[str] = set()
+    for expected_record in table_plan.expected_records:
+        validated_expected = _validate_expected_record_for_table(
+            expected_record,
+            table_key=table_plan.table_key,
+        )
+        if validated_expected.managed_key in expected_by_key:
+            _invalid_primary_migration_plan()
+        if validated_expected.record_name in expected_names:
+            _invalid_primary_migration_plan()
+        expected_by_key[validated_expected.managed_key] = validated_expected
+        expected_names.add(validated_expected.record_name)
+    if table_plan.desired_record_count != len(table_plan.expected_records):
+        _invalid_primary_migration_plan()
+    expected_by_key_proxy = MappingProxyType(expected_by_key)
+
+    record_by_id: dict[str, FeishuV2PrimaryMigrationRecord] = {}
+    for record in table_plan.records:
+        if not isinstance(record, FeishuV2PrimaryMigrationRecord):
+            _invalid_primary_migration_plan()
+        if record.table_key != table_plan.table_key:
+            _invalid_primary_migration_plan()
+        if not isinstance(record.record_id, str) or not record.record_id.strip():
+            _invalid_primary_migration_plan()
+        if not isinstance(record.state, FeishuV2PrimaryMigrationState):
+            _invalid_primary_migration_plan()
+        if any(
+            value is not None and not isinstance(value, str)
+            for value in (record.primary_value, record.technical_key_value)
+        ):
+            _invalid_primary_migration_plan()
+        if record.reason_code is not None and (
+            not isinstance(record.reason_code, str) or not record.reason_code.strip()
+        ):
+            _invalid_primary_migration_plan()
+        if record.record_id in record_by_id:
+            _invalid_primary_migration_plan()
+        if record.expected_record is not None:
+            expected_record = _validate_expected_record_for_table(
+                record.expected_record,
+                table_key=table_plan.table_key,
+            )
+            if expected_by_key.get(expected_record.managed_key) != expected_record:
+                _invalid_primary_migration_plan()
+        record_by_id[record.record_id] = record
+
+    duplicate_groups = _group_by_managed_key(table_plan.records)
+    duplicate_keys = {
+        key for key, records in duplicate_groups.items() if len(records) > 1
+    }
+    for record in table_plan.records:
+        try:
+            derived = classify_feishu_v2_primary_record(
+                table_plan.table_key,
+                FeishuSyncRecord(
+                    record_id=record.record_id,
+                    primary_value=record.primary_value,
+                    fields=MappingProxyType(
+                        {
+                            FEISHU_V2_TECHNICAL_KEY_FIELD_NAME: record.technical_key_value
+                        }
+                        if record.technical_key_value is not None
+                        else {}
+                    ),
+                ),
+                expected_by_key_proxy,
+            )
+        except FeishuSourceValidationError:
+            raise
+        except Exception:
+            _invalid_primary_migration_plan()
+        if (
+            record.state is FeishuV2PrimaryMigrationState.INVALID_OR_CONFLICTING
+            and record.reason_code == "duplicate_managed_key"
+        ):
+            if _record_key_for_duplicate(record) not in duplicate_keys:
+                _invalid_primary_migration_plan()
+        elif (
+            record.state is not derived.state
+            or record.reason_code != derived.reason_code
+        ):
+            _invalid_primary_migration_plan()
+
+    if tuple(sorted(table_plan.records, key=_primary_migration_record_sort_key)) != (
+        table_plan.records
+    ):
+        _invalid_primary_migration_plan()
+
+    expected_updates = tuple(
+        FeishuV2PrimaryMigrationUpdate(
+            table_key=table_plan.table_key,
+            record_id=record.record_id,
+            expected_record=record.expected_record,
+            current_state=record.state,
+            current_primary_value=record.primary_value,
+            current_technical_key_value=record.technical_key_value,
+        )
+        for record in table_plan.records
+        if record.state
+        in {
+            FeishuV2PrimaryMigrationState.LEGACY_MANAGED,
+            FeishuV2PrimaryMigrationState.TECHNICAL_KEY_COPIED_TITLE_PENDING,
+            FeishuV2PrimaryMigrationState.MIGRATED_TITLE_DRIFT,
+        }
+        and record.expected_record is not None
+    )
+    for update in table_plan.planned_updates:
+        if not isinstance(update, FeishuV2PrimaryMigrationUpdate):
+            _invalid_primary_migration_plan()
+        if update.table_key != table_plan.table_key:
+            _invalid_primary_migration_plan()
+        target = record_by_id.get(update.record_id)
+        if target is None:
+            _invalid_primary_migration_plan()
+        if update.current_state not in {
+            FeishuV2PrimaryMigrationState.LEGACY_MANAGED,
+            FeishuV2PrimaryMigrationState.TECHNICAL_KEY_COPIED_TITLE_PENDING,
+            FeishuV2PrimaryMigrationState.MIGRATED_TITLE_DRIFT,
+        }:
+            _invalid_primary_migration_plan()
+        expected_record = _validate_expected_record_for_table(
+            update.expected_record,
+            table_key=table_plan.table_key,
+        )
+        if expected_by_key.get(expected_record.managed_key) != expected_record:
+            _invalid_primary_migration_plan()
+        if (
+            target.state is not update.current_state
+            or target.expected_record != update.expected_record
+            or target.primary_value != update.current_primary_value
+            or target.technical_key_value != update.current_technical_key_value
+        ):
+            _invalid_primary_migration_plan()
+    if table_plan.planned_updates != expected_updates:
+        _invalid_primary_migration_plan()
+
+    state_counts = {
+        state: sum(record.state is state for record in table_plan.records)
+        for state in FeishuV2PrimaryMigrationState
+    }
+    expected_keys = set(expected_by_key)
+    recovered_expected_keys = {
+        record.expected_record.managed_key
+        for record in table_plan.records
+        if record.expected_record is not None
+    }
+    missing_expected_keys = expected_keys.difference(recovered_expected_keys)
+    stale_count = sum(
+        record.reason_code
+        in {"stale_or_unexpected_primary_key", "stale_or_unexpected_technical_key"}
+        for record in table_plan.records
+    )
+    blocker_presence: Mapping[MigrationBlockerCode, bool] = {
+        "incompatible_existing_fields": table_plan.incompatible_existing_field_count > 0,
+        "incompatible_technical_key_field": (
+            table_plan.incompatible_technical_key_field_count > 0
+        ),
+        "duplicate_managed_keys": bool(duplicate_keys),
+        "stale_managed_records": stale_count > 0,
+        "missing_managed_records": bool(missing_expected_keys),
+        "invalid_or_conflicting_records": bool(
+            state_counts[FeishuV2PrimaryMigrationState.INVALID_OR_CONFLICTING]
+        ),
+    }
+    expected_blockers: tuple[MigrationBlockerCode, ...] = tuple(
+        code for code in _BLOCKER_CODE_ORDER if blocker_presence[code]
+    )
+
+    if table_plan.current_record_count != len(table_plan.records):
+        _invalid_primary_migration_plan()
+    state_count_fields = (
+        ("legacy_managed_count", FeishuV2PrimaryMigrationState.LEGACY_MANAGED),
+        (
+            "technical_key_copied_title_pending_count",
+            FeishuV2PrimaryMigrationState.TECHNICAL_KEY_COPIED_TITLE_PENDING,
+        ),
+        ("migrated_managed_count", FeishuV2PrimaryMigrationState.MIGRATED_MANAGED),
+        ("title_drift_count", FeishuV2PrimaryMigrationState.MIGRATED_TITLE_DRIFT),
+        ("unmanaged_blank_count", FeishuV2PrimaryMigrationState.UNMANAGED_BLANK),
+        ("unmanaged_nonblank_count", FeishuV2PrimaryMigrationState.UNMANAGED_NONBLANK),
+        (
+            "invalid_count",
+            FeishuV2PrimaryMigrationState.INVALID_OR_CONFLICTING,
+        ),
+    )
+    if any(
+        getattr(table_plan, field_name) != state_counts[state]
+        for field_name, state in state_count_fields
+    ):
+        _invalid_primary_migration_plan()
+    if table_plan.conflict_count != table_plan.invalid_count:
+        _invalid_primary_migration_plan()
+    if table_plan.duplicate_managed_key_count != len(duplicate_keys):
+        _invalid_primary_migration_plan()
+    if table_plan.planned_field_create_count != table_plan.missing_technical_key_field_count:
+        _invalid_primary_migration_plan()
+    if table_plan.planned_record_update_count != len(expected_updates):
+        _invalid_primary_migration_plan()
+    if table_plan.unchanged_count != table_plan.migrated_managed_count:
+        _invalid_primary_migration_plan()
+    if table_plan.blocker_codes != expected_blockers:
+        _invalid_primary_migration_plan()
+
+    technical_counts = (
+        table_plan.compatible_technical_key_field_count,
+        table_plan.missing_technical_key_field_count,
+        table_plan.incompatible_technical_key_field_count,
+    )
+    if table_plan.technical_key_field_count == 0:
+        expected_technical_counts = (0, 1, 0)
+    elif table_plan.technical_key_field_count == 1:
+        expected_technical_counts = (
+            (1, 0, 0)
+            if table_plan.compatible_technical_key_field_count
+            else (0, 0, 1)
+        )
+    else:
+        expected_technical_counts = (0, 0, 1)
+    if technical_counts != expected_technical_counts:
+        _invalid_primary_migration_plan()
+
+    return table_plan
+
+
 def validate_feishu_v2_primary_migration_plan(
     plan: object,
 ) -> FeishuV2PrimaryMigrationPlan:
     """Validate a complete pure D4C1 plan at a public boundary."""
 
-    if not isinstance(plan, FeishuV2PrimaryMigrationPlan):
-        raise FeishuSourceValidationError("primary migration plan is invalid")
+    try:
+        if not isinstance(plan, FeishuV2PrimaryMigrationPlan):
+            _invalid_primary_migration_plan()
+        if plan.contract_version != FEISHU_BUSINESS_CONTRACT_VERSION:
+            _invalid_primary_migration_plan()
+        if plan.migration_version != FEISHU_PRIMARY_DISPLAY_MIGRATION_VERSION:
+            _invalid_primary_migration_plan()
+        if not isinstance(plan.table_plans, tuple) or tuple(
+            table_plan.table_key
+            for table_plan in plan.table_plans
+            if isinstance(table_plan, FeishuV2PrimaryMigrationTablePlan)
+        ) != _CANONICAL_TABLE_KEYS:
+            _invalid_primary_migration_plan()
+        if len(plan.table_plans) != len(_CANONICAL_TABLE_KEYS):
+            _invalid_primary_migration_plan()
+        validated_tables = tuple(
+            _validate_primary_migration_table_plan(table_plan)
+            for table_plan in plan.table_plans
+        )
+        aggregate_fields = (*_TABLE_COUNT_FIELDS, "blocked_table_count")
+        if any(
+            isinstance(getattr(plan, field_name), bool)
+            or not isinstance(getattr(plan, field_name), int)
+            or getattr(plan, field_name) < 0
+            for field_name in aggregate_fields
+        ):
+            _invalid_primary_migration_plan()
+        if plan.primary_text_field_count != len(_CANONICAL_TABLE_KEYS):
+            _invalid_primary_migration_plan()
+        for field_name in _TABLE_COUNT_FIELDS:
+            if getattr(plan, field_name) != sum(
+                getattr(table_plan, field_name) for table_plan in validated_tables
+            ):
+                _invalid_primary_migration_plan()
+        expected_blocked_table_count = sum(table_plan.blocked for table_plan in validated_tables)
+        if plan.blocked_table_count != expected_blocked_table_count:
+            _invalid_primary_migration_plan()
+        expected_blockers = tuple(
+            code
+            for code in _BLOCKER_CODE_ORDER
+            if any(code in table_plan.blocker_codes for table_plan in validated_tables)
+        )
+        if plan.blocker_codes != expected_blockers:
+            _invalid_primary_migration_plan()
+        if plan.safety_gate not in {"passed", "blocked"}:
+            _invalid_primary_migration_plan()
+        if plan.safety_gate != ("passed" if not expected_blockers else "blocked"):
+            _invalid_primary_migration_plan()
+    except FeishuSourceValidationError:
+        raise
+    except Exception:
+        raise FeishuSourceValidationError("primary migration plan is invalid") from None
     return plan
 
 

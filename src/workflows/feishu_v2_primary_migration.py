@@ -14,8 +14,9 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime
+from math import isfinite
 from pathlib import Path
-from typing import Any, Final, Literal, cast
+from typing import Any, Final, Literal, NoReturn, cast
 
 import httpx
 
@@ -341,6 +342,36 @@ def _is_non_negative_integer(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
+def validate_feishu_v2_primary_migration_pacing(
+    sleep: object,
+    record_write_delay_seconds: object,
+) -> tuple[Callable[[float], None], float]:
+    """Validate and normalize D4C1 pacing before any runtime boundary."""
+
+    if not callable(sleep):
+        raise FeishuV2PrimaryMigrationRequestError(
+            "FEISHU-004 D4C1 pacing sleep is not callable"
+        )
+    if isinstance(record_write_delay_seconds, bool) or not isinstance(
+        record_write_delay_seconds,
+        (int, float),
+    ):
+        raise FeishuV2PrimaryMigrationRequestError(
+            "FEISHU-004 D4C1 pacing delay must be an int or float"
+        )
+    try:
+        delay = float(record_write_delay_seconds)
+    except (OverflowError, TypeError, ValueError):
+        raise FeishuV2PrimaryMigrationRequestError(
+            "FEISHU-004 D4C1 pacing delay is invalid"
+        ) from None
+    if not isfinite(delay) or delay < 0:
+        raise FeishuV2PrimaryMigrationRequestError(
+            "FEISHU-004 D4C1 pacing delay must be finite and non-negative"
+        )
+    return cast(Callable[[float], None], sleep), delay
+
+
 def _safe_count(value: object, *, maximum: int | None = None) -> int | str:
     if _is_non_negative_integer(value):
         numeric_value = cast(int, value)
@@ -608,6 +639,12 @@ def validate_feishu_v2_primary_migration_summary(
         or summary.delete_operations != 0
     ):
         raise WorkflowError("FEISHU-004 D4C1 summary write counts are invalid")
+    if summary.mode == "dry_run" and (
+        summary.field_write_operations != 0
+        or summary.record_write_operations != 0
+        or summary.delete_operations != 0
+    ):
+        raise WorkflowError("FEISHU-004 D4C1 Dry-run write counts are invalid")
     for summary_table, plan_table in zip(summary.tables, summary.plan.table_plans, strict=True):
         if not isinstance(summary_table, FeishuV2PrimaryMigrationTableSummary):
             raise WorkflowError("FEISHU-004 D4C1 table summary is invalid")
@@ -866,6 +903,36 @@ def _pace(
         raise accounting from None
 
 
+def _raise_mutation_boundary_error(
+    *,
+    error: BaseException,
+    successful_field_requests: int,
+    created_field_count: int,
+    successful_record_requests: int,
+    successful_record_count: int,
+    completed_table_count: int,
+    current_table_key: str,
+    operation_stage: Literal["field_create", "record_update"],
+) -> NoReturn:
+    """Convert an exception at a mutation boundary without exposing it."""
+
+    del error
+    if successful_field_requests or successful_record_requests:
+        raise FeishuV2PrimaryMigrationPartialError(
+            successful_field_create_request_count=successful_field_requests,
+            created_field_count=created_field_count,
+            successful_record_write_request_count=successful_record_requests,
+            successful_record_count=successful_record_count,
+            completed_table_count=completed_table_count,
+            current_table_key=current_table_key,
+            operation_stage=operation_stage,
+            final_reread_started=False,
+        ) from None
+    raise FeishuV2PrimaryMigrationError(
+        "FEISHU-004 D4C1 migration mutation failed before any successful write"
+    ) from None
+
+
 def _require_safe_plan(plan: FeishuV2PrimaryMigrationPlan) -> None:
     validate_feishu_v2_primary_migration_plan(plan)
     if plan.safety_gate != "passed":
@@ -931,15 +998,15 @@ def run_feishu_v2_primary_migration(
 ) -> FeishuV2PrimaryMigrationSummary:
     """Run one explicit D4C1 Dry-run or gated Apply operation."""
 
+    validated_sleep, validated_record_write_delay_seconds = (
+        validate_feishu_v2_primary_migration_pacing(
+            sleep,
+            record_write_delay_seconds,
+        )
+    )
     validate_feishu_v2_primary_migration_request(request)
     if not isinstance(config, AppConfig):
         raise WorkflowError("FEISHU-004 D4C1 requires a validated AppConfig")
-    if (
-        isinstance(record_write_delay_seconds, bool)
-        or not isinstance(record_write_delay_seconds, (int, float))
-        or record_write_delay_seconds < 0
-    ):
-        raise FeishuV2PrimaryMigrationRequestError("FEISHU-004 D4C1 pacing is invalid")
     _validate_projection_source(config, request.projection_request)
 
     try:
@@ -1021,25 +1088,23 @@ def run_feishu_v2_primary_migration(
                         raise FeishuSchemaIntegrityError("D4C1 created field name was invalid")
                     if created_field.type != 1 or created_field.is_primary is True:
                         raise FeishuSchemaIntegrityError("D4C1 created field type was invalid")
-                except Exception:
-                    if successful_field_requests or successful_record_requests:
-                        raise FeishuV2PrimaryMigrationPartialError(
-                            successful_field_create_request_count=successful_field_requests,
-                            created_field_count=created_field_count,
-                            successful_record_write_request_count=successful_record_requests,
-                            successful_record_count=successful_record_count,
-                            completed_table_count=completed_table_count,
-                            current_table_key=current_table_key,
-                            operation_stage="field_create",
-                            final_reread_started=False,
-                        ) from None
-                    raise
+                except BaseException as error:
+                    _raise_mutation_boundary_error(
+                        error=error,
+                        successful_field_requests=successful_field_requests,
+                        created_field_count=created_field_count,
+                        successful_record_requests=successful_record_requests,
+                        successful_record_count=successful_record_count,
+                        completed_table_count=completed_table_count,
+                        current_table_key=current_table_key,
+                        operation_stage="field_create",
+                    )
                 successful_field_requests += 1
                 created_field_count += 1
                 if successful_field_requests < total_field_creates:
                     _pace(
-                        sleep,
-                        float(record_write_delay_seconds),
+                        validated_sleep,
+                        validated_record_write_delay_seconds,
                         accounting=FeishuV2PrimaryMigrationPartialError(
                             successful_field_create_request_count=successful_field_requests,
                             created_field_count=created_field_count,
@@ -1159,26 +1224,24 @@ def run_feishu_v2_primary_migration(
                             raise FeishuRequestError(
                                 "D4C1 record update response count was invalid"
                             )
-                    except Exception:
-                        if successful_field_requests or successful_record_requests:
-                            raise FeishuV2PrimaryMigrationPartialError(
-                                successful_field_create_request_count=successful_field_requests,
-                                created_field_count=created_field_count,
-                                successful_record_write_request_count=successful_record_requests,
-                                successful_record_count=successful_record_count,
-                                completed_table_count=completed_table_count,
-                                current_table_key=current_table_key,
-                                operation_stage="record_update",
-                                final_reread_started=False,
-                            ) from None
-                        raise
+                    except BaseException as error:
+                        _raise_mutation_boundary_error(
+                            error=error,
+                            successful_field_requests=successful_field_requests,
+                            created_field_count=created_field_count,
+                            successful_record_requests=successful_record_requests,
+                            successful_record_count=successful_record_count,
+                            completed_table_count=completed_table_count,
+                            current_table_key=current_table_key,
+                            operation_stage="record_update",
+                        )
                     successful_record_requests += 1
                     successful_record_count += len(payloads)
                     update_index += len(payloads)
                     if update_index < total_updates:
                         _pace(
-                            sleep,
-                            float(record_write_delay_seconds),
+                            validated_sleep,
+                            validated_record_write_delay_seconds,
                             accounting=FeishuV2PrimaryMigrationPartialError(
                                 successful_field_create_request_count=successful_field_requests,
                                 created_field_count=created_field_count,
@@ -1389,5 +1452,6 @@ __all__ = [
     "format_feishu_v2_primary_migration_summary",
     "run_feishu_v2_primary_migration",
     "validate_feishu_v2_primary_migration_request",
+    "validate_feishu_v2_primary_migration_pacing",
     "validate_feishu_v2_primary_migration_summary",
 ]

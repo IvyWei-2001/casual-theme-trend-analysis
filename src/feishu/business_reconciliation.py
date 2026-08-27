@@ -1403,6 +1403,18 @@ def _build_table_reconciliation_plan(
         metadata,
         storage_layout=storage_layout,
     )
+    if storage_layout == "primary_display":
+        desired_record_names = {
+            record.record_name for record in desired_table_projection.records
+        }
+        if any(
+            record.unmanaged_nonblank
+            and record.normalized_record_name in desired_record_names
+            for record in analysis.normalized_records
+        ):
+            raise FeishuManagedRecordIntegrityError(
+                "FEISHU-004 primary display migration is incomplete"
+            )
     desired_keys = {record.managed_key for record in desired_table_projection.records}
     stale_count = sum(
         len(records)
