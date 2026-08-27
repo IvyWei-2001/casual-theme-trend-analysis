@@ -41,7 +41,7 @@ from ..feishu.business_reconciliation import (
     FeishuV2PlannedUpdate,
     FeishuV2PrimaryTextSnapshot,
     FeishuV2TableReconciliationPlan,
-    build_feishu_v2_business_reconciliation_plan,
+    build_feishu_v2_primary_display_reconciliation_plan,
     normalize_feishu_v2_existing_record,
     require_feishu_v2_reconciliation_safe_to_apply,
     validate_feishu_v2_business_reconciliation_plan,
@@ -58,6 +58,10 @@ from ..feishu.errors import (
     FeishuSchemaIntegrityError,
     FeishuSyncIntegrityError,
 )
+from ..feishu.primary_migration import (
+    FeishuV2PhysicalTableSchemaInspection,
+    inspect_feishu_v2_physical_table_schema,
+)
 from ..storage import CURRENT_SCHEMA_VERSION
 from .feishu_v2_projection import (
     FeishuV2StoredProjectionRequest,
@@ -67,10 +71,8 @@ from .feishu_v2_projection import (
 )
 from .feishu_v2_readonly_preflight import (
     FeishuV2ReadOnlyPreflightError,
-    FeishuV2TableSchemaInspection,
     build_feishu_v2_client_config,
     build_feishu_v2_table_bindings,
-    inspect_feishu_v2_table_schema,
 )
 
 _CANONICAL_TABLE_KEYS: Final[tuple[str, ...]] = tuple(
@@ -298,6 +300,7 @@ def _fingerprint_record(record: FeishuV2ProjectedRecord) -> dict[str, object]:
         "record_type": _fingerprint_value(record.record_type),
         "source_identity": _fingerprint_value(record.source_identity),
         "managed_key": record.managed_key,
+        "record_name": record.record_name,
         "fields": _fingerprint_value(record.fields),
     }
 
@@ -315,6 +318,7 @@ def _fingerprint_update(action: FeishuV2PlannedUpdate) -> dict[str, object]:
         "record_id": action.record_id,
         "desired_record": _fingerprint_record(action.desired_record),
         "changed_fields": _fingerprint_value(action.changed_fields),
+        "record_name_value": _fingerprint_value(action.record_name_value),
     }
 
 
@@ -352,6 +356,7 @@ def compute_feishu_v2_plan_fingerprint(
     document = {
         "contract_version": validated_plan.contract_version,
         "managed_key_version": validated_plan.managed_key_version,
+        "storage_layout": validated_plan.storage_layout,
         "aggregate_counts": {
             field_name: getattr(validated_plan, field_name)
             for field_name in _PLAN_COUNT_FIELDS
@@ -714,16 +719,19 @@ def _run_complete_schema_preflight(
     *,
     app_token: str,
     table_bindings: tuple[tuple[FeishuV2TableSchemaPlan, str], ...],
-) -> tuple[FeishuV2TableSchemaInspection, ...]:
-    inspections: list[FeishuV2TableSchemaInspection] = []
+) -> tuple[FeishuV2PhysicalTableSchemaInspection, ...]:
+    inspections: list[FeishuV2PhysicalTableSchemaInspection] = []
     blocked_count = 0
     request_failure_count = 0
     for table_plan, table_id in table_bindings:
         try:
-            inspection = inspect_feishu_v2_table_schema(
-                client,
+            fields = client.list_fields(
                 app_token=app_token,
                 table_id=table_id,
+                view_id=None,
+            )
+            inspection = inspect_feishu_v2_physical_table_schema(
+                fields,
                 table_plan=table_plan,
             )
         except (
@@ -759,7 +767,7 @@ def _read_existing_table(
     *,
     app_token: str,
     table_id: str,
-    schema_inspection: FeishuV2TableSchemaInspection,
+    schema_inspection: FeishuV2PhysicalTableSchemaInspection,
 ) -> FeishuV2ExistingTableSnapshot:
     records = client.list_business_records(
         app_token=app_token,
@@ -781,7 +789,7 @@ def _read_all_tables(
     *,
     app_token: str,
     table_bindings: tuple[tuple[FeishuV2TableSchemaPlan, str], ...],
-    schema_inspections: tuple[FeishuV2TableSchemaInspection, ...],
+    schema_inspections: tuple[FeishuV2PhysicalTableSchemaInspection, ...],
 ) -> tuple[FeishuV2ExistingTableSnapshot, ...]:
     if len(table_bindings) != len(_CANONICAL_TABLE_KEYS) or len(schema_inspections) != len(
         _CANONICAL_TABLE_KEYS
@@ -829,8 +837,16 @@ def _create_payload(
     action: FeishuV2PlannedCreate,
     *,
     primary_field_name: str,
+    storage_layout: Literal["legacy_primary_key", "primary_display"] = "legacy_primary_key",
 ) -> dict[str, object]:
-    fields: dict[str, object] = {primary_field_name: action.desired_record.managed_key}
+    primary_value = (
+        action.desired_record.record_name
+        if storage_layout == "primary_display"
+        else action.desired_record.managed_key
+    )
+    fields: dict[str, object] = {primary_field_name: primary_value}
+    if storage_layout == "primary_display":
+        fields["technical_key"] = action.desired_record.managed_key
     fields.update(
         {
             field_name: value
@@ -841,10 +857,22 @@ def _create_payload(
     return {"fields": fields}
 
 
-def _update_payload(action: FeishuV2PlannedUpdate) -> dict[str, object]:
+def _update_payload(
+    action: FeishuV2PlannedUpdate,
+    *,
+    primary_field_name: str | None = None,
+    storage_layout: Literal["legacy_primary_key", "primary_display"] = "legacy_primary_key",
+) -> dict[str, object]:
+    fields = dict(action.changed_fields)
+    if storage_layout == "primary_display" and action.record_name_value is not None:
+        if primary_field_name is None:
+            raise FeishuV2RecordApplyError(
+                "FEISHU-004 D3B2 migrated update primary field is invalid"
+            )
+        fields = {primary_field_name: action.record_name_value, **fields}
     return {
         "record_id": action.record_id,
-        "fields": dict(action.changed_fields),
+        "fields": fields,
     }
 
 
@@ -906,7 +934,7 @@ def _build_write_operations(
     plan: FeishuV2BusinessReconciliationPlan,
     *,
     table_bindings: tuple[tuple[FeishuV2TableSchemaPlan, str], ...],
-    schema_inspections: tuple[FeishuV2TableSchemaInspection, ...],
+    schema_inspections: tuple[FeishuV2PhysicalTableSchemaInspection, ...],
     batch_size: int,
 ) -> tuple[_WriteOperation, ...]:
     table_targets = {
@@ -925,11 +953,20 @@ def _build_write_operations(
             table_id, primary_field_name = table_targets[table_plan.table_key]
             if operation_kind == "update":
                 payloads = tuple(
-                    _update_payload(action) for action in table_plan.planned_updates
+                    _update_payload(
+                        action,
+                        primary_field_name=primary_field_name,
+                        storage_layout=plan.storage_layout,
+                    )
+                    for action in table_plan.planned_updates
                 )
             else:
                 payloads = tuple(
-                    _create_payload(action, primary_field_name=primary_field_name)
+                    _create_payload(
+                        action,
+                        primary_field_name=primary_field_name,
+                        storage_layout=plan.storage_layout,
+                    )
                     for action in table_plan.planned_creates
                 )
             for batch in _chunks(payloads, batch_size):
@@ -1067,12 +1104,30 @@ def _execute_write_operations(
 
 def _private_unmanaged_signature(
     snapshot: FeishuV2ExistingTableSnapshot,
+    *,
+    storage_layout: Literal["legacy_primary_key", "primary_display"] = "legacy_primary_key",
 ) -> tuple[str, ...]:
     signatures: list[str] = []
     for record in snapshot.records:
-        normalized = normalize_feishu_v2_existing_record(record, snapshot)
-        if not (normalized.unmanaged_blank or normalized.unmanaged_nonblank):
-            continue
+        if storage_layout == "legacy_primary_key":
+            normalized = normalize_feishu_v2_existing_record(record, snapshot)
+            if not (normalized.unmanaged_blank or normalized.unmanaged_nonblank):
+                continue
+        else:
+            from ..feishu.synchronization import normalize_primary_field_value
+
+            primary_value = normalize_primary_field_value(record.primary_value)
+            technical_key_value = normalize_primary_field_value(
+                record.fields.get("technical_key")
+            )
+            if technical_key_value is not None or (
+                primary_value is not None
+                and is_valid_feishu_v2_managed_key(
+                    primary_value,
+                    expected_table_key=snapshot.table_key,
+                )
+            ):
+                continue
         document = {
             "record_id": record.record_id,
             "primary_value": _fingerprint_value(record.primary_value),
@@ -1110,7 +1165,13 @@ def _validate_final_plan(
         if tuple(snapshot.table_key for snapshot in final_snapshots) != _CANONICAL_TABLE_KEYS:
             raise FeishuV2RecordApplyConvergenceError()
         for before, after in zip(before_snapshots, final_snapshots, strict=True):
-            if _private_unmanaged_signature(before) != _private_unmanaged_signature(after):
+            if _private_unmanaged_signature(
+                before,
+                storage_layout=final_plan.storage_layout,
+            ) != _private_unmanaged_signature(
+                after,
+                storage_layout=final_plan.storage_layout,
+            ):
                 raise FeishuV2RecordApplyConvergenceError()
     except FeishuV2RecordApplyConvergenceError:
         raise
@@ -1295,7 +1356,7 @@ def run_feishu_v2_record_apply(
             schema_inspections=schema_inspections,
         )
         try:
-            reconciliation_plan = build_feishu_v2_business_reconciliation_plan(
+            reconciliation_plan = build_feishu_v2_primary_display_reconciliation_plan(
                 projection,
                 snapshots,
             )
@@ -1337,7 +1398,7 @@ def run_feishu_v2_record_apply(
             raise FeishuV2RecordApplyFinalRereadError() from None
 
         try:
-            final_plan = build_feishu_v2_business_reconciliation_plan(
+            final_plan = build_feishu_v2_primary_display_reconciliation_plan(
                 projection,
                 final_snapshots,
             )

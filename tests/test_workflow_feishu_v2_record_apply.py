@@ -347,7 +347,8 @@ def _matching_records(
             {
                 "record_id": f"managed-{table.table_key}-{index}",
                 "fields": {
-                    PRIMARY_NAMES[table.table_key]: record.managed_key,
+                    PRIMARY_NAMES[table.table_key]: record.record_name,
+                    "technical_key": record.managed_key,
                     **{
                         field_name: value
                         for field_name, value in record.fields.items()
@@ -364,7 +365,7 @@ def _matching_records(
                     _raw_record(
                         table.table_key,
                         f"manual-{table.table_key}",
-                        managed_key="manual-preserved-record",
+                        primary_value="manual-preserved-record",
                         fields={"manual-field": "preserved-value"},
                     ),
                 )

@@ -104,6 +104,14 @@ def _field_items(table_key: str) -> list[dict[str, object]]:
         if field.property is not None:
             item["property"] = dict(field.property)
         items.append(item)
+    items.append(
+        {
+            "field_id": f"fld_{table_key}_technical_key",
+            "field_name": "technical_key",
+            "type": 1,
+            "is_primary": False,
+        }
+    )
     return items
 
 
@@ -281,11 +289,17 @@ def _raw_record(
     record_id: str,
     *,
     managed_key: str | None = None,
+    primary_value: str | None = None,
+    record_name: str | None = None,
     fields: dict[str, object] | None = None,
 ) -> dict[str, object]:
     raw_fields = {} if fields is None else dict(fields)
+    if primary_value is not None:
+        raw_fields[PRIMARY_NAMES[table_key]] = primary_value
+    if record_name is not None:
+        raw_fields[PRIMARY_NAMES[table_key]] = record_name
     if managed_key is not None:
-        raw_fields[PRIMARY_NAMES[table_key]] = managed_key
+        raw_fields["technical_key"] = managed_key
     return {"record_id": record_id, "fields": raw_fields}
 
 
@@ -299,7 +313,7 @@ def _mixed_records(
             _raw_record(
                 table.table_key,
                 f"manual-{table.table_key}",
-                managed_key="manual-preserved-record",
+                primary_value="manual-preserved-record",
             ),
         ]
         if table.records:
@@ -315,6 +329,7 @@ def _mixed_records(
                     table.table_key,
                     f"managed-{table.table_key}",
                     managed_key=desired.managed_key,
+                    record_name=desired.record_name,
                     fields=fields,
                 )
             )
@@ -653,7 +668,7 @@ def test_c2_planner_is_used_and_update_values_are_revalidated_in_canonical_order
 ) -> None:
     projection = _projection()
     server = _MockFeishuServer(_mixed_records(projection), paginate_records=False)
-    original = workflow_module.build_feishu_v2_business_reconciliation_plan
+    original = workflow_module.build_feishu_v2_primary_display_reconciliation_plan
     call_count = 0
 
     def wrapped(*args: object, **kwargs: object) -> Any:
@@ -663,7 +678,7 @@ def test_c2_planner_is_used_and_update_values_are_revalidated_in_canonical_order
 
     monkeypatch.setattr(
         workflow_module,
-        "build_feishu_v2_business_reconciliation_plan",
+        "build_feishu_v2_primary_display_reconciliation_plan",
         wrapped,
     )
     summary = _run(monkeypatch, tmp_path, server)

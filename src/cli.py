@@ -60,6 +60,17 @@ from .workflows import (
     FeishuV2FieldProvisioningRequest,
     FeishuV2FieldProvisioningRequestError,
     FeishuV2PartialFieldProvisioningError,
+    FeishuV2PrimaryMigrationBlockedError,
+    FeishuV2PrimaryMigrationConvergenceError,
+    FeishuV2PrimaryMigrationError,
+    FeishuV2PrimaryMigrationExpectedStateMismatchError,
+    FeishuV2PrimaryMigrationFinalRecordRereadError,
+    FeishuV2PrimaryMigrationFinalSchemaRereadError,
+    FeishuV2PrimaryMigrationFingerprintMismatchError,
+    FeishuV2PrimaryMigrationPartialError,
+    FeishuV2PrimaryMigrationRequest,
+    FeishuV2PrimaryMigrationRequestError,
+    FeishuV2PrimaryMigrationSchemaError,
     FeishuV2ReadOnlyPreflightError,
     FeishuV2ReadOnlyPreflightRequest,
     FeishuV2RecordApplyConvergenceError,
@@ -98,6 +109,7 @@ from .workflows import (
     format_feishu_trend_sync_summary,
     format_feishu_v2_field_provisioning_plan,
     format_feishu_v2_field_provisioning_result,
+    format_feishu_v2_primary_migration_summary,
     format_feishu_v2_readonly_preflight_summary,
     format_feishu_v2_record_apply_summary,
     format_feishu_v2_record_dry_run_summary,
@@ -110,6 +122,7 @@ from .workflows import (
     model_themes,
     plan_feishu_v2_field_provisioning,
     provision_feishu_v2_fields,
+    run_feishu_v2_primary_migration,
     run_feishu_v2_readonly_preflight,
     run_feishu_v2_record_apply,
     run_feishu_v2_record_dry_run,
@@ -119,6 +132,8 @@ from .workflows import (
     validate_feishu_v2_field_provisioning_plan,
     validate_feishu_v2_field_provisioning_request,
     validate_feishu_v2_field_provisioning_result,
+    validate_feishu_v2_primary_migration_request,
+    validate_feishu_v2_primary_migration_summary,
     validate_feishu_v2_readonly_preflight_request,
     validate_feishu_v2_readonly_preflight_result,
     validate_feishu_v2_record_apply_request,
@@ -524,6 +539,127 @@ def build_parser() -> argparse.ArgumentParser:
         default="2026-07",
         help="stored decision month to project (default: 2026-07)",
     )
+    migration_parser = subparsers.add_parser(
+        "migrate-feishu-primary-v2",
+        help=(
+            "run the explicitly gated FEISHU-004 business-readable Primary Text "
+            "migration Dry-run or Apply workflow"
+        ),
+    )
+    migration_mode = migration_parser.add_mutually_exclusive_group(required=True)
+    migration_mode.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="inspect and classify all five tables without mutation",
+    )
+    migration_mode.add_argument(
+        "--apply",
+        action="store_true",
+        help="apply the explicitly approved title/key migration",
+    )
+    migration_parser.add_argument(
+        "--expected-plan-fingerprint",
+        type=_parse_plan_fingerprint,
+        help="expected fingerprint from the immediately preceding migration Dry-run",
+    )
+    migration_parser.add_argument(
+        "--expected-missing-technical-key-field-count",
+        type=_parse_non_negative_cli_int,
+        help="expected missing normal technical_key field count",
+    )
+    migration_parser.add_argument(
+        "--expected-legacy-managed-count",
+        type=_parse_non_negative_cli_int,
+        help="expected legacy managed-record count",
+    )
+    migration_parser.add_argument(
+        "--expected-migrated-managed-count",
+        type=_parse_non_negative_cli_int,
+        help="expected already migrated managed-record count",
+    )
+    migration_parser.add_argument(
+        "--expected-record-update-count",
+        dest="expected_planned_record_update_count",
+        type=_parse_non_negative_cli_int,
+        help="expected planned Record-ID update count",
+    )
+    migration_parser.add_argument(
+        "--expected-unchanged-count",
+        type=_parse_non_negative_cli_int,
+        help="expected unchanged managed-record count",
+    )
+    migration_parser.add_argument(
+        "--expected-unmanaged-blank-count",
+        type=_parse_non_negative_cli_int,
+        help="expected unmanaged blank-record count",
+    )
+    migration_parser.add_argument(
+        "--expected-unmanaged-nonblank-count",
+        type=_parse_non_negative_cli_int,
+        help="expected unmanaged nonblank-record count",
+    )
+    optional_migration_expected_args = (
+        (
+            "desired-record-count",
+            "expected_desired_record_count",
+            "expected desired record count",
+        ),
+        (
+            "current-record-count",
+            "expected_current_record_count",
+            "expected current record count",
+        ),
+        (
+            "compatible-technical-key-field-count",
+            "expected_compatible_technical_key_field_count",
+            "expected compatible technical_key field count",
+        ),
+        (
+            "incompatible-technical-key-field-count",
+            "expected_incompatible_technical_key_field_count",
+            "expected incompatible technical_key field count",
+        ),
+        (
+            "technical-key-copied-title-pending-count",
+            "expected_technical_key_copied_title_pending_count",
+            "expected copied-key/title-pending count",
+        ),
+        ("title-drift-count", "expected_title_drift_count", "expected title-drift count"),
+        ("invalid-count", "expected_invalid_count", "expected invalid-record count"),
+        ("conflict-count", "expected_conflict_count", "expected conflicting-record count"),
+        (
+            "duplicate-managed-key-count",
+            "expected_duplicate_managed_key_count",
+            "expected duplicate managed-key count",
+        ),
+        (
+            "planned-field-create-count",
+            "expected_planned_field_create_count",
+            "expected planned field-create count",
+        ),
+    )
+    for option_name, destination, help_text in optional_migration_expected_args:
+        migration_parser.add_argument(
+            f"--expected-{option_name}",
+            dest=destination,
+            type=_parse_non_negative_cli_int,
+            help=help_text,
+        )
+    migration_parser.add_argument(
+        "--history-start",
+        default="2023-08",
+        help="first completed history month for the stored projection (default: 2023-08)",
+    )
+    migration_parser.add_argument(
+        "--history-end",
+        default="2026-07",
+        help="last completed history month for the stored projection (default: 2026-07)",
+    )
+    migration_parser.add_argument(
+        "--decision-month",
+        default="2026-07",
+        help="stored decision month to project (default: 2026-07)",
+    )
     return parser
 
 
@@ -552,6 +688,46 @@ def main(argv: Sequence[str] | None = None) -> int:
             _print_error(
                 "--apply requires all expected-state arguments: "
                 "plan fingerprint and desired/current/create/update/unchanged counts"
+            )
+            return 2
+    if args.command == "migrate-feishu-primary-v2":
+        migration_expected_arguments = (
+            "expected_plan_fingerprint",
+            "expected_missing_technical_key_field_count",
+            "expected_legacy_managed_count",
+            "expected_migrated_managed_count",
+            "expected_planned_record_update_count",
+            "expected_unchanged_count",
+            "expected_unmanaged_blank_count",
+            "expected_unmanaged_nonblank_count",
+            "expected_desired_record_count",
+            "expected_current_record_count",
+            "expected_compatible_technical_key_field_count",
+            "expected_incompatible_technical_key_field_count",
+            "expected_technical_key_copied_title_pending_count",
+            "expected_title_drift_count",
+            "expected_invalid_count",
+            "expected_conflict_count",
+            "expected_duplicate_managed_key_count",
+            "expected_planned_field_create_count",
+        )
+        supplied_migration_expected = tuple(
+            name
+            for name in migration_expected_arguments
+            if getattr(args, name) is not None
+        )
+        if args.dry_run and supplied_migration_expected:
+            _print_error(
+                "Apply-only expected-state arguments are invalid with "
+                "--dry-run"
+            )
+            return 2
+        minimum_migration_expected = migration_expected_arguments[:8]
+        if args.apply and any(
+            getattr(args, name) is None for name in minimum_migration_expected
+        ):
+            _print_error(
+                "--apply requires all minimum migration expected-state arguments"
             )
             return 2
     if args.command == "provision-feishu-v2":
@@ -718,6 +894,106 @@ def main(argv: Sequence[str] | None = None) -> int:
     except Exception:
         _print_error("invalid local configuration")
         return 2
+
+    if args.command == "migrate-feishu-primary-v2":
+        try:
+            migration_request = FeishuV2PrimaryMigrationRequest(
+                projection_request=FeishuV2StoredProjectionRequest(
+                    scope_name=config.sensor_tower_scope_name,
+                    history_start_month=args.history_start,
+                    history_end_month=args.history_end,
+                    decision_month=args.decision_month,
+                    database_path=config.database_path,
+                    plan_only=False,
+                ),
+                dry_run=args.dry_run,
+                apply=args.apply,
+                expected_plan_fingerprint=args.expected_plan_fingerprint,
+                expected_missing_technical_key_field_count=(
+                    args.expected_missing_technical_key_field_count
+                ),
+                expected_legacy_managed_count=args.expected_legacy_managed_count,
+                expected_migrated_managed_count=args.expected_migrated_managed_count,
+                expected_planned_record_update_count=(
+                    args.expected_planned_record_update_count
+                ),
+                expected_unchanged_count=args.expected_unchanged_count,
+                expected_unmanaged_blank_count=args.expected_unmanaged_blank_count,
+                expected_unmanaged_nonblank_count=args.expected_unmanaged_nonblank_count,
+                expected_desired_record_count=args.expected_desired_record_count,
+                expected_current_record_count=args.expected_current_record_count,
+                expected_compatible_technical_key_field_count=(
+                    args.expected_compatible_technical_key_field_count
+                ),
+                expected_incompatible_technical_key_field_count=(
+                    args.expected_incompatible_technical_key_field_count
+                ),
+                expected_technical_key_copied_title_pending_count=(
+                    args.expected_technical_key_copied_title_pending_count
+                ),
+                expected_title_drift_count=args.expected_title_drift_count,
+                expected_invalid_count=args.expected_invalid_count,
+                expected_conflict_count=args.expected_conflict_count,
+                expected_duplicate_managed_key_count=(
+                    args.expected_duplicate_managed_key_count
+                ),
+                expected_planned_field_create_count=(
+                    args.expected_planned_field_create_count
+                ),
+            )
+            validate_feishu_v2_primary_migration_request(migration_request)
+            migration_summary = run_feishu_v2_primary_migration(
+                config,
+                migration_request,
+                current_utc=datetime.now(UTC),
+            )
+            validate_feishu_v2_primary_migration_summary(migration_summary)
+        except FeishuV2PrimaryMigrationRequestError as error:
+            _print_error(str(error))
+            return 2
+        except FeishuV2PrimaryMigrationExpectedStateMismatchError as error:
+            _print_error(str(error))
+            return 4
+        except FeishuV2PrimaryMigrationFingerprintMismatchError as error:
+            _print_error(str(error))
+            return 4
+        except (FeishuV2PrimaryMigrationSchemaError, FeishuV2PrimaryMigrationBlockedError) as error:
+            _print_error(str(error))
+            return 4
+        except FeishuV2PrimaryMigrationPartialError as error:
+            _print_error(str(error))
+            return 5
+        except (
+            FeishuV2PrimaryMigrationFinalSchemaRereadError,
+            FeishuV2PrimaryMigrationFinalRecordRereadError,
+            FeishuV2PrimaryMigrationConvergenceError,
+        ) as error:
+            _print_error(str(error))
+            return 6
+        except FeishuConfigurationError as error:
+            _print_error(str(error))
+            return 2
+        except FeishuV2PrimaryMigrationError as error:
+            _print_error(str(error))
+            return 3
+        except FeishuError as error:
+            _print_error(str(error))
+            return 3
+        except StorageError as error:
+            _print_error(str(error))
+            return 4
+        except WorkflowError as error:
+            _print_error(str(error))
+            return 2
+        except OSError:
+            _print_error("local FEISHU-004 D4C1 migration operation failed")
+            return 4
+        except Exception:
+            _print_error("FEISHU-004 D4C1 migration failed")
+            return 4
+
+        print(format_feishu_v2_primary_migration_summary(migration_summary))
+        return 0 if migration_summary.safety_gate == "passed" else 4
 
     if args.command == "sync-feishu-v2" and args.dry_run:
         try:

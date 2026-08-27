@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time
 from enum import StrEnum
 from functools import lru_cache
@@ -241,13 +241,20 @@ class FeishuV2ProjectionSources:
 
 @dataclass(frozen=True, slots=True, repr=False)
 class FeishuV2ProjectedRecord:
-    """One complete logical business row with a private deterministic key."""
+    """One complete logical business row with a private key and display name.
+
+    ``managed_key`` remains the logical identity from ``FEISHU004_V1``.  The
+    D4C1 storage adapter writes it to the normal ``technical_key`` field while
+    ``record_name`` is written to the dynamically discovered Primary Text
+    field.
+    """
 
     table_key: str
     record_type: str | None
     source_identity: tuple[object, ...]
     managed_key: str
     fields: Mapping[str, object]
+    record_name: str = ""
 
     def __post_init__(self) -> None:
         if not isinstance(self.table_key, str) or not self.table_key:
@@ -269,13 +276,21 @@ class FeishuV2ProjectedRecord:
         except Exception:
             raise FeishuSourceValidationError("projected record fields are invalid") from None
         object.__setattr__(self, "fields", MappingProxyType(field_mapping))
+        if not isinstance(self.record_name, str) or not self.record_name.strip():
+            raise FeishuSourceValidationError("projected record name is invalid")
+        if FEISHU_V2_MANAGED_KEY_VERSION + ":" in self.record_name:
+            raise FeishuSourceValidationError("projected record name contains a managed key")
+        if self.managed_key in self.record_name:
+            raise FeishuSourceValidationError("projected record name contains its managed key")
+        object.__setattr__(self, "record_name", self.record_name.strip())
 
     def __repr__(self) -> str:
         return (
             "FeishuV2ProjectedRecord("
             f"table_key={self.table_key!r}, record_type={self.record_type!r}, "
             f"field_count={len(self.fields)!r}, "
-            f"identity_field_count={len(self.source_identity)!r})"
+            f"identity_field_count={len(self.source_identity)!r}, "
+            "record_name_configured=True)"
         )
 
 
@@ -1118,7 +1133,169 @@ def _project_record(
         source_identity=identity_values,
         managed_key=managed_key,
         fields=MappingProxyType(fields),
+        record_name=_record_name_for_source(
+            table.key,
+            record_type=record_type,
+            row=row,
+            metric_definition=metric_definition,
+            quality_spec=quality_spec,
+        ),
     )
+
+
+def _required_display_text(value: object, *, fallback: str | None = None) -> str:
+    """Return one validated display component without serializing raw cells."""
+
+    if not isinstance(value, str) or not value.strip():
+        if fallback is not None:
+            return fallback
+        raise FeishuSourceValidationError("record-name display input is unavailable")
+    return value.strip()
+
+
+def _display_month_or_range(start: object, end: object | None = None) -> str:
+    """Serialize the accepted monthly identity as a stable month or date range."""
+
+    if not isinstance(start, date) or isinstance(start, datetime):
+        raise FeishuSourceValidationError("record-name period start is invalid")
+    if end is None:
+        end = start
+    if not isinstance(end, date) or isinstance(end, datetime) or start > end:
+        raise FeishuSourceValidationError("record-name period range is invalid")
+    if start.year == end.year and start.month == end.month:
+        return start.strftime("%Y-%m")
+    return f"{start.isoformat()}→{end.isoformat()}"
+
+
+def _enum_display_text(value: object, *, fallback: str | None = None) -> str:
+    if isinstance(value, StrEnum):
+        return value.value
+    return _required_display_text(value, fallback=fallback)
+
+
+def _record_name_for_source(
+    table_key: str,
+    *,
+    record_type: str | None,
+    row: object | None,
+    metric_definition: FeishuMetricDefinitionSpec | None,
+    quality_spec: FeishuDataQualityStatusSpec | None,
+) -> str:
+    """Build the business-readable Primary Text value from typed inputs only."""
+
+    if table_key == "metric_definitions_data_quality":
+        if record_type == "metric_definition":
+            if metric_definition is None:
+                raise FeishuSourceValidationError(
+                    "metric-definition record-name source is unavailable"
+                )
+            return "｜".join(
+                (
+                    "指标",
+                    _required_display_text(metric_definition.metric_code),
+                    _required_display_text(metric_definition.business_label),
+                )
+            )
+        if record_type == "data_quality_status":
+            if quality_spec is None or row is None:
+                raise FeishuSourceValidationError(
+                    "quality record-name source is unavailable"
+                )
+            return "｜".join(
+                (
+                    "质量",
+                    _display_month_or_range(
+                        getattr(row, "period_start", None),
+                        getattr(row, "period_end", None),
+                    ),
+                    _required_display_text(quality_spec.quality_code),
+                )
+            )
+        raise FeishuSourceValidationError("quality record-name record type is invalid")
+
+    if row is None:
+        raise FeishuSourceValidationError("record-name source row is unavailable")
+    period = _display_month_or_range(
+        getattr(row, "period_start", None),
+        getattr(row, "period_end", None),
+    )
+    theme = _required_display_text(getattr(row, "game_theme", None))
+    if table_key in {"theme_decision_overview", "theme_monthly_history"}:
+        return f"{period}｜{theme}"
+    if table_key == "theme_subgenre_fit":
+        if record_type == "category_fit":
+            subgenre = _required_display_text(getattr(row, "game_subgenre", None))
+            return f"{period}｜{theme}｜适配｜{subgenre}"
+        if record_type == "migration_hypothesis":
+            source_subgenre = _required_display_text(
+                getattr(row, "validated_source_game_subgenre", None)
+            )
+            target_subgenre = _required_display_text(
+                getattr(row, "target_observed_game_subgenre", None)
+            )
+            return f"{period}｜{theme}｜迁移｜{source_subgenre}→{target_subgenre}"
+        raise FeishuSourceValidationError("subgenre record-name record type is invalid")
+    if table_key == "representative_game_evidence":
+        evidence_type = _enum_display_text(getattr(row, "evidence_type", None))
+        evidence_rank = getattr(row, "evidence_rank", None)
+        if (
+            isinstance(evidence_rank, bool)
+            or not isinstance(evidence_rank, int)
+            or evidence_rank < 1
+        ):
+            raise FeishuSourceValidationError("representative record-name rank is invalid")
+        game_name = _required_display_text(
+            getattr(row, "game_name", None),
+            fallback="未命名产品",
+        )
+        return f"{period}｜{theme}｜{evidence_type}｜#{evidence_rank}｜{game_name}"
+    raise FeishuSourceValidationError("record-name table is unsupported")
+
+
+def _with_unique_record_names(
+    table: FeishuBusinessTableSpec,
+    records: tuple[FeishuV2ProjectedRecord, ...],
+) -> tuple[FeishuV2ProjectedRecord, ...]:
+    """Resolve an unexpected display collision without using live identifiers."""
+
+    by_name: dict[str, list[FeishuV2ProjectedRecord]] = {}
+    for record in records:
+        by_name.setdefault(record.record_name, []).append(record)
+    if all(len(items) == 1 for items in by_name.values()):
+        return records
+
+    resolved: list[FeishuV2ProjectedRecord] = []
+    used_names: set[str] = set()
+    for record in records:
+        candidate = record.record_name
+        if len(by_name[record.record_name]) != 1 or candidate in used_names:
+            identity_document = canonical_feishu_v2_identity_document(
+                table.key,
+                record.record_type,
+                _default_managed_key_identity_specs()[
+                    (table.key, record.record_type)
+                ].identity_fields,
+                record.source_identity,
+            )
+            collision_attempt = 0
+            while True:
+                suffix_input = (
+                    identity_document
+                    if collision_attempt == 0
+                    else f"{identity_document}:record-name-collision:{collision_attempt}"
+                )
+                suffix = sha256(suffix_input.encode("utf-8")).hexdigest()[:8]
+                candidate = f"{record.record_name}｜{suffix}"
+                if candidate not in used_names:
+                    break
+                collision_attempt += 1
+        if candidate in used_names:
+            raise FeishuSourceValidationError(
+                "table projection record-name collision could not be resolved"
+            )
+        used_names.add(candidate)
+        resolved.append(replace(record, record_name=candidate))
+    return tuple(resolved)
 
 
 def _sort_records(
@@ -1127,7 +1304,7 @@ def _sort_records(
     context: _FeishuV2ProjectionContext,
 ) -> tuple[FeishuV2ProjectedRecord, ...]:
     values = tuple(records)
-    return tuple(
+    sorted_records = tuple(
         sorted(
             values,
             key=lambda record: _identity_sort_key(
@@ -1138,6 +1315,7 @@ def _sort_records(
             ),
         )
     )
+    return _with_unique_record_names(table, sorted_records)
 
 
 def _build_overview_projection(
@@ -1629,13 +1807,21 @@ def _validate_projected_record(
     )
     if record.managed_key != expected_key:
         raise FeishuSourceValidationError("projected record managed key does not match identity")
+    if not isinstance(record.record_name, str) or not record.record_name.strip():
+        raise FeishuSourceValidationError("projected record name is invalid")
+    if FEISHU_V2_MANAGED_KEY_VERSION + ":" in record.record_name:
+        raise FeishuSourceValidationError("projected record name contains a managed key")
+    if record.managed_key in record.record_name:
+        raise FeishuSourceValidationError("projected record name contains its managed key")
     expected_fields = tuple(
         field.name for field in table.fields if not field.is_primary_technical_key
     )
     if tuple(record.fields) != expected_fields:
         raise FeishuSourceValidationError("projected record fields differ from the Phase B plan")
     if "technical_key" in record.fields:
-        raise FeishuSourceValidationError("technical_key must remain the primary field only")
+        raise FeishuSourceValidationError(
+            "technical_key must remain outside the logical projection fields"
+        )
     if len(expected_fields) != schema_table.non_primary_field_count:
         raise FeishuSourceValidationError(
             "projected record field count differs from the schema plan"
@@ -1683,6 +1869,7 @@ def _validate_feishu_v2_table_projection(
         raise FeishuSourceValidationError("table projection non-primary count is invalid")
     source_identities: set[tuple[object, ...]] = set()
     managed_keys: set[str] = set()
+    record_names: set[str] = set()
     canonical_identity_documents: set[str] = set()
     identity_documents: list[str] = []
     for record in projection.records:
@@ -1697,6 +1884,10 @@ def _validate_feishu_v2_table_projection(
             if record.managed_key in managed_keys:
                 raise FeishuSourceValidationError(
                     "table projection contains duplicate managed key"
+                )
+            if record.record_name in record_names:
+                raise FeishuSourceValidationError(
+                    "table projection contains duplicate record name"
                 )
             identity_document = canonical_feishu_v2_identity_document(
                 table.key,
@@ -1716,6 +1907,7 @@ def _validate_feishu_v2_table_projection(
             )
         source_identities.add(record.source_identity)
         managed_keys.add(record.managed_key)
+        record_names.add(record.record_name)
         canonical_identity_documents.add(identity_document)
         identity_documents.append(identity_document)
     if tuple(identity_documents) != tuple(sorted(identity_documents)):

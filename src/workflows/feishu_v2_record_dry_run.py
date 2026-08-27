@@ -28,7 +28,7 @@ from ..feishu.business_reconciliation import (
     FeishuV2BusinessReconciliationPlan,
     FeishuV2ExistingTableSnapshot,
     FeishuV2PrimaryTextSnapshot,
-    build_feishu_v2_business_reconciliation_plan,
+    build_feishu_v2_primary_display_reconciliation_plan,
     validate_feishu_v2_business_reconciliation_plan,
 )
 from ..feishu.business_schema import FeishuV2TableSchemaPlan, build_feishu_v2_schema_plan
@@ -38,6 +38,10 @@ from ..feishu.errors import (
     FeishuFieldIntegrityError,
     FeishuRequestError,
     FeishuSchemaIntegrityError,
+)
+from ..feishu.primary_migration import (
+    FeishuV2PhysicalTableSchemaInspection,
+    inspect_feishu_v2_physical_table_schema,
 )
 from ..storage import CURRENT_SCHEMA_VERSION
 from .errors import WorkflowError
@@ -49,10 +53,8 @@ from .feishu_v2_projection import (
 )
 from .feishu_v2_readonly_preflight import (
     FeishuV2ReadOnlyPreflightError,
-    FeishuV2TableSchemaInspection,
     build_feishu_v2_client_config,
     build_feishu_v2_table_bindings,
-    inspect_feishu_v2_table_schema,
 )
 from .feishu_v2_record_apply import (
     compute_feishu_v2_plan_fingerprint,
@@ -345,7 +347,7 @@ def run_feishu_v2_record_dry_run(
                     strict=True,
                 )
             )
-            reconciliation_plan = build_feishu_v2_business_reconciliation_plan(
+            reconciliation_plan = build_feishu_v2_primary_display_reconciliation_plan(
                 projection,
                 snapshots,
             )
@@ -442,16 +444,19 @@ def _run_complete_schema_preflight(
     *,
     app_token: str,
     table_bindings: tuple[tuple[FeishuV2TableSchemaPlan, str], ...],
-) -> tuple[FeishuV2TableSchemaInspection, ...]:
-    inspections: list[FeishuV2TableSchemaInspection] = []
+) -> tuple[FeishuV2PhysicalTableSchemaInspection, ...]:
+    inspections: list[FeishuV2PhysicalTableSchemaInspection] = []
     schema_blocker_count = 0
     request_failure_count = 0
     for table_plan, table_id in table_bindings:
         try:
-            inspection = inspect_feishu_v2_table_schema(
-                client,
+            fields = client.list_fields(
                 app_token=app_token,
                 table_id=table_id,
+                view_id=None,
+            )
+            inspection = inspect_feishu_v2_physical_table_schema(
+                fields,
                 table_plan=table_plan,
             )
         except (
@@ -488,7 +493,7 @@ def _read_existing_table(
     *,
     app_token: str,
     table_id: str,
-    schema_inspection: FeishuV2TableSchemaInspection,
+    schema_inspection: FeishuV2PhysicalTableSchemaInspection,
 ) -> FeishuV2ExistingTableSnapshot:
     records = client.list_business_records(
         app_token=app_token,

@@ -225,6 +225,7 @@ class FeishuV2NormalizedExistingRecord:
     normalized_primary_value: str | None = field(repr=False)
     classification: FeishuV2ExistingRecordClassification
     normalized_managed_fields: Mapping[str, object] = field(repr=False)
+    normalized_record_name: str | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         if not isinstance(self.record_id, str) or not self.record_id.strip():
@@ -237,6 +238,13 @@ class FeishuV2NormalizedExistingRecord:
         ):
             raise FeishuManagedRecordIntegrityError(
                 "normalized existing primary value is invalid"
+            )
+        if self.normalized_record_name is not None and not isinstance(
+            self.normalized_record_name,
+            str,
+        ):
+            raise FeishuManagedRecordIntegrityError(
+                "normalized existing record name is invalid"
             )
         if not isinstance(self.classification, FeishuV2ExistingRecordClassification):
             raise FeishuManagedRecordIntegrityError(
@@ -285,6 +293,12 @@ class FeishuV2NormalizedExistingRecord:
                 }
             ),
         )
+        if self.normalized_record_name is not None:
+            object.__setattr__(
+                self,
+                "normalized_record_name",
+                self.normalized_record_name.strip() or None,
+            )
 
     @property
     def managed_current_table(self) -> bool:
@@ -333,6 +347,7 @@ class FeishuV2PlannedUpdate:
     record_id: str = field(repr=False)
     desired_record: FeishuV2ProjectedRecord = field(repr=False)
     changed_fields: Mapping[str, object] = field(repr=False)
+    record_name_value: str | None = field(default=None, repr=False)
 
     def __post_init__(self) -> None:
         if not isinstance(self.record_id, str) or not self.record_id.strip():
@@ -349,6 +364,10 @@ class FeishuV2PlannedUpdate:
                 }
             ),
         )
+        if self.record_name_value is not None:
+            if not isinstance(self.record_name_value, str) or not self.record_name_value.strip():
+                raise FeishuSourceValidationError("planned record name is invalid")
+            object.__setattr__(self, "record_name_value", self.record_name_value.strip())
 
     @property
     def existing_record_id(self) -> str:
@@ -361,6 +380,12 @@ class FeishuV2PlannedUpdate:
         """Return the immutable desired values for changed canonical fields."""
 
         return self.changed_fields
+
+    @property
+    def updates_record_name(self) -> bool:
+        """Return whether the dynamic Primary Text title is part of the update."""
+
+        return self.record_name_value is not None
 
     def __repr__(self) -> str:
         return f"FeishuV2PlannedUpdate(changed_field_count={len(self.changed_fields)!r})"
@@ -483,6 +508,7 @@ class FeishuV2BusinessReconciliationPlan:
     blocked_table_count: int
     blocker_codes: tuple[FeishuV2ReconciliationBlockerCode, ...]
     is_safe_to_apply: bool
+    storage_layout: Literal["legacy_primary_key", "primary_display"] = "legacy_primary_key"
 
     def __post_init__(self) -> None:
         if self.contract_version != FEISHU_BUSINESS_CONTRACT_VERSION:
@@ -525,6 +551,8 @@ class FeishuV2BusinessReconciliationPlan:
             raise FeishuSourceValidationError("business reconciliation blocker codes are invalid")
         if not isinstance(self.is_safe_to_apply, bool):
             raise FeishuSourceValidationError("business reconciliation safety state is invalid")
+        if self.storage_layout not in {"legacy_primary_key", "primary_display"}:
+            raise FeishuSourceValidationError("business reconciliation storage layout is invalid")
         validate_feishu_v2_business_reconciliation_plan(self)
 
     @property
@@ -791,7 +819,9 @@ def validate_feishu_v2_planned_update(
     desired_field_names, _order_document = _validate_projected_record_for_action(
         action.desired_record
     )
-    if not isinstance(action.changed_fields, Mapping) or not action.changed_fields:
+    if not isinstance(action.changed_fields, Mapping) or (
+        not action.changed_fields and action.record_name_value is None
+    ):
         raise FeishuSourceValidationError("planned update has no changed fields")
     if "technical_key" in action.changed_fields:
         raise FeishuSourceValidationError("planned update cannot change the technical key")
@@ -814,6 +844,13 @@ def validate_feishu_v2_planned_update(
     ):
         raise FeishuSourceValidationError(
             "planned update value differs from its desired record"
+        )
+    if (
+        action.record_name_value is not None
+        and action.record_name_value != action.desired_record.record_name
+    ):
+        raise FeishuSourceValidationError(
+            "planned update record name differs from its desired record"
         )
     return action
 
@@ -933,7 +970,8 @@ def validate_feishu_v2_table_reconciliation_plan(
     if plan.update_count != len(plan.planned_updates):
         raise FeishuSourceValidationError("table reconciliation update count is inconsistent")
     if plan.changed_field_count != sum(
-        len(action.changed_fields) for action in plan.planned_updates
+        len(action.changed_fields) + int(action.updates_record_name)
+        for action in plan.planned_updates
     ):
         raise FeishuSourceValidationError(
             "table reconciliation changed-field count is inconsistent"
@@ -1127,6 +1165,8 @@ def _normalize_existing_record(
     record: FeishuSyncRecord,
     snapshot: FeishuV2ExistingTableSnapshot,
     field_specs: tuple[tuple[str, str], ...],
+    *,
+    storage_layout: Literal["legacy_primary_key", "primary_display"] = "legacy_primary_key",
 ) -> FeishuV2NormalizedExistingRecord:
     if not isinstance(record, FeishuSyncRecord):
         raise FeishuManagedRecordIntegrityError(
@@ -1146,11 +1186,73 @@ def _normalize_existing_record(
         ) from None
 
     if primary_value is None:
+        if storage_layout == "primary_display":
+            technical_key_value = normalize_primary_field_value(
+                record.fields.get("technical_key")
+            )
+            if technical_key_value is not None:
+                if not is_valid_feishu_v2_managed_key(
+                    technical_key_value,
+                    expected_table_key=snapshot.table_key,
+                ):
+                    raise FeishuManagedRecordIntegrityError(
+                        "existing record contains an invalid technical key"
+                    )
+                normalized_fields: dict[str, object] = {}
+                for field_name, logical_type in field_specs:
+                    normalized_fields[field_name] = normalize_managed_field_value(
+                        record.fields.get(field_name),
+                        logical_type=logical_type,
+                    )
+                return FeishuV2NormalizedExistingRecord(
+                    record_id=record.record_id,
+                    normalized_primary_value=technical_key_value,
+                    classification=FeishuV2ExistingRecordClassification.MANAGED_CURRENT_TABLE,
+                    normalized_managed_fields=MappingProxyType(normalized_fields),
+                    normalized_record_name=None,
+                )
         return FeishuV2NormalizedExistingRecord(
             record_id=record.record_id,
             normalized_primary_value=None,
             classification=FeishuV2ExistingRecordClassification.UNMANAGED_BLANK,
             normalized_managed_fields=MappingProxyType({}),
+            normalized_record_name=None,
+        )
+    if storage_layout == "primary_display":
+        technical_key_value = normalize_primary_field_value(
+            record.fields.get("technical_key")
+        )
+        if primary_value.startswith(_V2_NAMESPACE_PREFIX):
+            raise FeishuManagedRecordIntegrityError(
+                "FEISHU-004 primary display migration is incomplete"
+            )
+        if technical_key_value is None:
+            return FeishuV2NormalizedExistingRecord(
+                record_id=record.record_id,
+                normalized_primary_value=primary_value,
+                classification=FeishuV2ExistingRecordClassification.UNMANAGED_NONBLANK,
+                normalized_managed_fields=MappingProxyType({}),
+                normalized_record_name=primary_value,
+            )
+        if not is_valid_feishu_v2_managed_key(
+            technical_key_value,
+            expected_table_key=snapshot.table_key,
+        ):
+            raise FeishuManagedRecordIntegrityError(
+                "existing record contains an invalid technical key"
+            )
+        normalized_primary_display_fields: dict[str, object] = {}
+        for field_name, logical_type in field_specs:
+            normalized_primary_display_fields[field_name] = normalize_managed_field_value(
+                record.fields.get(field_name),
+                logical_type=logical_type,
+            )
+        return FeishuV2NormalizedExistingRecord(
+            record_id=record.record_id,
+            normalized_primary_value=technical_key_value,
+            classification=FeishuV2ExistingRecordClassification.MANAGED_CURRENT_TABLE,
+            normalized_managed_fields=MappingProxyType(normalized_primary_display_fields),
+            normalized_record_name=primary_value,
         )
     if not primary_value.startswith(_V2_NAMESPACE_PREFIX):
         return FeishuV2NormalizedExistingRecord(
@@ -1158,6 +1260,7 @@ def _normalize_existing_record(
             normalized_primary_value=primary_value,
             classification=FeishuV2ExistingRecordClassification.UNMANAGED_NONBLANK,
             normalized_managed_fields=MappingProxyType({}),
+            normalized_record_name=primary_value,
         )
     if not is_valid_feishu_v2_managed_key(
         primary_value,
@@ -1167,10 +1270,10 @@ def _normalize_existing_record(
             "existing record contains an invalid current-table V2 managed key"
         )
 
-    normalized_fields: dict[str, object] = {}
+    legacy_normalized_fields: dict[str, object] = {}
     for field_name, logical_type in field_specs:
         try:
-            normalized_fields[field_name] = normalize_managed_field_value(
+            legacy_normalized_fields[field_name] = normalize_managed_field_value(
                 record.fields.get(field_name),
                 logical_type=logical_type,
             )
@@ -1184,13 +1287,16 @@ def _normalize_existing_record(
         record_id=record.record_id,
         normalized_primary_value=primary_value,
         classification=FeishuV2ExistingRecordClassification.MANAGED_CURRENT_TABLE,
-        normalized_managed_fields=MappingProxyType(normalized_fields),
+        normalized_managed_fields=MappingProxyType(legacy_normalized_fields),
+        normalized_record_name=primary_value,
     )
 
 
 def _analyze_existing_snapshot(
     snapshot: FeishuV2ExistingTableSnapshot,
     metadata: _FeishuV2ReconciliationMetadata,
+    *,
+    storage_layout: Literal["legacy_primary_key", "primary_display"] = "legacy_primary_key",
 ) -> _FeishuV2ExistingTableAnalysis:
     table, schema_table = _metadata_table(metadata, snapshot.table_key)
     if snapshot.primary_text_snapshot.logical_type != "text":
@@ -1204,7 +1310,12 @@ def _analyze_existing_snapshot(
     unmanaged_blank_count = 0
     unmanaged_nonblank_count = 0
     for record in snapshot.records:
-        normalized = _normalize_existing_record(record, snapshot, field_specs)
+        normalized = _normalize_existing_record(
+            record,
+            snapshot,
+            field_specs,
+            storage_layout=storage_layout,
+        )
         if normalized.record_id in record_ids:
             raise FeishuManagedRecordIntegrityError(
                 "existing table contains duplicate record identifiers"
@@ -1242,6 +1353,8 @@ def _analyze_existing_snapshot(
 def normalize_feishu_v2_existing_record(
     record: FeishuSyncRecord,
     snapshot: FeishuV2ExistingTableSnapshot,
+    *,
+    storage_layout: Literal["legacy_primary_key", "primary_display"] = "legacy_primary_key",
 ) -> FeishuV2NormalizedExistingRecord:
     """Normalize one supplied typed record without accessing live Feishu state."""
 
@@ -1255,6 +1368,7 @@ def normalize_feishu_v2_existing_record(
         record,
         snapshot,
         _canonical_field_specs(table, schema_table),
+        storage_layout=storage_layout,
     )
 
 
@@ -1262,6 +1376,8 @@ def _build_table_reconciliation_plan(
     desired_table_projection: FeishuV2TableProjection,
     existing_table_snapshot: FeishuV2ExistingTableSnapshot,
     metadata: _FeishuV2ReconciliationMetadata,
+    *,
+    storage_layout: Literal["legacy_primary_key", "primary_display"] = "legacy_primary_key",
 ) -> FeishuV2TableReconciliationPlan:
     if not isinstance(desired_table_projection, FeishuV2TableProjection):
         raise FeishuSourceValidationError(
@@ -1282,7 +1398,11 @@ def _build_table_reconciliation_plan(
         )
     table, schema_table = _metadata_table(metadata, desired_table_projection.table_key)
     field_specs = _canonical_field_specs(table, schema_table)
-    analysis = _analyze_existing_snapshot(existing_table_snapshot, metadata)
+    analysis = _analyze_existing_snapshot(
+        existing_table_snapshot,
+        metadata,
+        storage_layout=storage_layout,
+    )
     desired_keys = {record.managed_key for record in desired_table_projection.records}
     stale_count = sum(
         len(records)
@@ -1311,12 +1431,18 @@ def _build_table_reconciliation_plan(
                 existing_value = existing_record.normalized_managed_fields[field_name]
                 if not _canonical_values_equal(existing_value, desired_value):
                     changed_fields[field_name] = desired_value
-            if changed_fields:
+            record_name_value = None
+            if storage_layout == "primary_display" and (
+                existing_record.normalized_record_name != desired_record.record_name
+            ):
+                record_name_value = desired_record.record_name
+            if changed_fields or record_name_value is not None:
                 planned_updates.append(
                     FeishuV2PlannedUpdate(
                         record_id=existing_record.record_id,
                         desired_record=desired_record,
                         changed_fields=MappingProxyType(changed_fields),
+                        record_name_value=record_name_value,
                     )
                 )
             else:
@@ -1336,7 +1462,8 @@ def _build_table_reconciliation_plan(
         update_count=len(planned_updates),
         unchanged_count=unchanged_count,
         changed_field_count=sum(
-            len(update.changed_fields) for update in planned_updates
+            len(update.changed_fields) + int(update.updates_record_name)
+            for update in planned_updates
         ),
         planned_creates=tuple(planned_creates),
         planned_updates=tuple(planned_updates),
@@ -1349,6 +1476,8 @@ def _build_table_reconciliation_plan(
 def build_feishu_v2_table_reconciliation_plan(
     desired_table_projection: FeishuV2TableProjection,
     existing_table_snapshot: FeishuV2ExistingTableSnapshot,
+    *,
+    storage_layout: Literal["legacy_primary_key", "primary_display"] = "legacy_primary_key",
 ) -> FeishuV2TableReconciliationPlan:
     """Build one pure table reconciliation plan without a write payload."""
 
@@ -1357,6 +1486,7 @@ def build_feishu_v2_table_reconciliation_plan(
         desired_table_projection,
         existing_table_snapshot,
         metadata,
+        storage_layout=storage_layout,
     )
 
 
@@ -1393,6 +1523,8 @@ def _validate_snapshot_set(
 def build_feishu_v2_business_reconciliation_plan(
     projection: FeishuV2BusinessProjection,
     existing_snapshots: Sequence[FeishuV2ExistingTableSnapshot],
+    *,
+    storage_layout: Literal["legacy_primary_key", "primary_display"] = "legacy_primary_key",
 ) -> FeishuV2BusinessReconciliationPlan:
     """Build the deterministic pure five-table reconciliation plan."""
 
@@ -1408,6 +1540,7 @@ def build_feishu_v2_business_reconciliation_plan(
             table_projections[table_key],
             snapshots_by_key[table_key],
             metadata,
+            storage_layout=storage_layout,
         )
         for table_key, _table_name in CANONICAL_BUSINESS_TABLES
     )
@@ -1437,6 +1570,20 @@ def build_feishu_v2_business_reconciliation_plan(
         blocked_table_count=sum(not plan.is_safe_to_apply for plan in table_plans),
         blocker_codes=tuple(blocker_codes),
         is_safe_to_apply=not blocker_codes,
+        storage_layout=storage_layout,
+    )
+
+
+def build_feishu_v2_primary_display_reconciliation_plan(
+    projection: FeishuV2BusinessProjection,
+    existing_snapshots: Sequence[FeishuV2ExistingTableSnapshot],
+) -> FeishuV2BusinessReconciliationPlan:
+    """Build normal reconciliation against the D4C1 physical layout."""
+
+    return build_feishu_v2_business_reconciliation_plan(
+        projection,
+        existing_snapshots,
+        storage_layout="primary_display",
     )
 
 
@@ -1471,6 +1618,7 @@ __all__ = [
     "FeishuV2ReconciliationSafetyError",
     "FeishuV2TableReconciliationPlan",
     "build_feishu_v2_business_reconciliation_plan",
+    "build_feishu_v2_primary_display_reconciliation_plan",
     "build_feishu_v2_table_reconciliation_plan",
     "normalize_feishu_v2_existing_record",
     "require_feishu_v2_reconciliation_safe_to_apply",
