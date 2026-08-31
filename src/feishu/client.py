@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from types import TracebackType
+from types import MappingProxyType, TracebackType
 from typing import Self, cast
 from urllib.parse import quote
 
@@ -19,6 +19,7 @@ from .errors import (
     FeishuFieldIntegrityError,
     FeishuHTTPError,
     FeishuMalformedResponseError,
+    FeishuManagedRecordIntegrityError,
     FeishuRecordIntegrityError,
     FeishuRequestError,
     FeishuTimeoutError,
@@ -38,7 +39,11 @@ from .models import (
     FeishuSyncRecord,
     FeishuSyncRecordListResult,
 )
-from .synchronization import PRIMARY_FIELD_NAME, parse_sync_record_item
+from .synchronization import (
+    PRIMARY_FIELD_NAME,
+    normalize_primary_field_value,
+    parse_sync_record_item,
+)
 
 LOGGER = logging.getLogger(__name__)
 
@@ -332,81 +337,42 @@ class FeishuClient:
         caller can write.
         """
 
-        self._validate_target(app_token=app_token, table_id=table_id, view_id=None)
-        if not isinstance(primary_field_name, str) or not primary_field_name.strip():
-            raise FeishuConfigurationError("Feishu primary field name is invalid")
+        return self._list_typed_records(
+            app_token=app_token,
+            table_id=table_id,
+            primary_field_name=primary_field_name,
+            parser=lambda item: parse_sync_record_item(
+                item,
+                primary_field_name=primary_field_name,
+            ),
+            operation="record synchronization",
+        )
 
-        tenant_access_token = self._require_tenant_access_token()
-        records_path = self._records_path(app_token=app_token, table_id=table_id)
-        records: list[FeishuSyncRecord] = []
-        record_ids: set[str] = set()
-        page_token: str | None = None
-        seen_page_tokens: set[str] = set()
-        page_count = 0
+    def list_business_records(
+        self,
+        *,
+        app_token: str,
+        table_id: str,
+        primary_field_name: str,
+    ) -> FeishuSyncRecordListResult:
+        """Read complete V2 table records without any mutation capability.
 
-        while True:
-            params: dict[str, str | int] = {"page_size": FEISHU_RECORD_PAGE_SIZE}
-            if page_token is not None:
-                params["page_token"] = page_token
+        The verified table-level records GET and pagination contract is shared
+        with the legacy synchronization reader.  Unlike that legacy reader,
+        this boundary retains the value mapping so the accepted FEISHU-004 V2
+        reconciliation model can normalize the table-specific fields.
+        """
 
-            response = self._get_records_page(
-                records_path,
-                tenant_access_token=tenant_access_token,
-                params=params,
-                operation="record synchronization",
-            )
-            page_count += 1
-            payload = self._decode_json(response, operation="record synchronization")
-            code = self._response_code(payload, operation="record synchronization")
-            if code != 0:
-                raise FeishuAPIError("record synchronization", code)
-
-            data = payload.get("data")
-            if not isinstance(data, Mapping):
-                raise FeishuMalformedResponseError("record synchronization")
-            items = data.get("items")
-            if not isinstance(items, list):
-                raise FeishuMalformedResponseError("record synchronization")
-
-            for item in items:
-                record = parse_sync_record_item(
-                    item,
-                    primary_field_name=primary_field_name,
-                )
-                if record.record_id in record_ids:
-                    raise FeishuRecordIntegrityError(
-                        "Feishu Bitable record list contains duplicate record IDs"
-                    )
-                record_ids.add(record.record_id)
-                records.append(record)
-
-            raw_has_more = data.get("has_more")
-            if "has_more" in data and not isinstance(raw_has_more, bool):
-                raise FeishuMalformedResponseError("record synchronization")
-            raw_next_page_token = data.get("page_token")
-            if "page_token" in data and not isinstance(raw_next_page_token, str):
-                raise FeishuMalformedResponseError("record synchronization")
-
-            stripped_page_token = (
-                raw_next_page_token.strip()
-                if isinstance(raw_next_page_token, str)
-                else None
-            )
-            next_page_token = stripped_page_token or None
-            if raw_has_more is False or next_page_token is None:
-                if raw_has_more is True:
-                    raise FeishuRecordIntegrityError(
-                        "Feishu Bitable record pagination has_more=true without a page token"
-                    )
-                break
-            if next_page_token in seen_page_tokens:
-                raise FeishuRecordIntegrityError(
-                    "Feishu Bitable record pagination repeated a page token"
-                )
-            seen_page_tokens.add(next_page_token)
-            page_token = next_page_token
-
-        return FeishuSyncRecordListResult(records=tuple(records), page_count=page_count)
+        return self._list_typed_records(
+            app_token=app_token,
+            table_id=table_id,
+            primary_field_name=primary_field_name,
+            parser=lambda item: self._parse_business_record(
+                item,
+                primary_field_name=primary_field_name,
+            ),
+            operation="record synchronization",
+        )
 
     def batch_create_records(
         self,
@@ -478,6 +444,90 @@ class FeishuClient:
             requested_count=len(values),
             operation="record batch update",
         )
+
+    def _list_typed_records(
+        self,
+        *,
+        app_token: str,
+        table_id: str,
+        primary_field_name: str,
+        parser: Callable[[object], FeishuSyncRecord],
+        operation: str,
+    ) -> FeishuSyncRecordListResult:
+        """Walk the verified table-level records endpoint exactly once."""
+
+        self._validate_target(app_token=app_token, table_id=table_id, view_id=None)
+        if not isinstance(primary_field_name, str) or not primary_field_name.strip():
+            raise FeishuConfigurationError("Feishu primary field name is invalid")
+
+        tenant_access_token = self._require_tenant_access_token()
+        records_path = self._records_path(app_token=app_token, table_id=table_id)
+        records: list[FeishuSyncRecord] = []
+        record_ids: set[str] = set()
+        page_token: str | None = None
+        seen_page_tokens: set[str] = set()
+        page_count = 0
+
+        while True:
+            params: dict[str, str | int] = {"page_size": FEISHU_RECORD_PAGE_SIZE}
+            if page_token is not None:
+                params["page_token"] = page_token
+
+            response = self._get_records_page(
+                records_path,
+                tenant_access_token=tenant_access_token,
+                params=params,
+                operation=operation,
+            )
+            page_count += 1
+            payload = self._decode_json(response, operation=operation)
+            code = self._response_code(payload, operation=operation)
+            if code != 0:
+                raise FeishuAPIError(operation, code)
+
+            data = payload.get("data")
+            if not isinstance(data, Mapping):
+                raise FeishuMalformedResponseError(operation)
+            items = data.get("items")
+            if not isinstance(items, list):
+                raise FeishuMalformedResponseError(operation)
+
+            for item in items:
+                record = parser(item)
+                if record.record_id in record_ids:
+                    raise FeishuRecordIntegrityError(
+                        "Feishu Bitable record list contains duplicate record IDs"
+                    )
+                record_ids.add(record.record_id)
+                records.append(record)
+
+            raw_has_more = data.get("has_more")
+            if "has_more" in data and not isinstance(raw_has_more, bool):
+                raise FeishuMalformedResponseError(operation)
+            raw_next_page_token = data.get("page_token")
+            if "page_token" in data and not isinstance(raw_next_page_token, str):
+                raise FeishuMalformedResponseError(operation)
+
+            stripped_page_token = (
+                raw_next_page_token.strip()
+                if isinstance(raw_next_page_token, str)
+                else None
+            )
+            next_page_token = stripped_page_token or None
+            if raw_has_more is False or next_page_token is None:
+                if raw_has_more is True:
+                    raise FeishuRecordIntegrityError(
+                        "Feishu Bitable record pagination has_more=true without a page token"
+                    )
+                break
+            if next_page_token in seen_page_tokens:
+                raise FeishuRecordIntegrityError(
+                    "Feishu Bitable record pagination repeated a page token"
+                )
+            seen_page_tokens.add(next_page_token)
+            page_token = next_page_token
+
+        return FeishuSyncRecordListResult(records=tuple(records), page_count=page_count)
 
     def _post_authentication(self, request_body: dict[str, str]) -> httpx.Response:
         """Send the one permitted POST request without logging its JSON body."""
@@ -807,6 +857,38 @@ class FeishuClient:
             fields_is_mapping=True,
             field_names=field_names,
             has_primary_value=has_primary_value,
+        )
+
+    @staticmethod
+    def _parse_business_record(
+        item: object,
+        *,
+        primary_field_name: str,
+    ) -> FeishuSyncRecord:
+        """Retain typed cell mappings for the accepted V2 C2 boundary."""
+
+        if not isinstance(item, Mapping):
+            raise FeishuMalformedResponseError("record synchronization")
+        raw_record_id = item.get("record_id")
+        if not isinstance(raw_record_id, str) or not raw_record_id.strip():
+            raise FeishuMalformedResponseError("record synchronization")
+        raw_fields = item.get("fields")
+        if not isinstance(raw_fields, Mapping) or any(
+            not isinstance(field_name, str) for field_name in raw_fields
+        ):
+            raise FeishuMalformedResponseError("record synchronization")
+        try:
+            primary_value = normalize_primary_field_value(raw_fields.get(primary_field_name))
+        except FeishuManagedRecordIntegrityError:
+            raise
+        except Exception:
+            raise FeishuManagedRecordIntegrityError(
+                "Feishu V2 primary Text value is malformed"
+            ) from None
+        return FeishuSyncRecord(
+            record_id=raw_record_id.strip(),
+            primary_value=primary_value,
+            fields=MappingProxyType(dict(raw_fields)),
         )
 
     @staticmethod

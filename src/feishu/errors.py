@@ -145,3 +145,114 @@ class FeishuPartialProvisioningError(FeishuRequestError):
         super().__init__(
             "Feishu field provisioning stopped after partial creation; rerun safely"
         )
+
+
+class FeishuV2PartialFieldProvisioningError(FeishuRequestError):
+    """Raised after a sanitized partial FEISHU-004 V2 field apply."""
+
+    _CANONICAL_TABLE_KEYS = (
+        "theme_decision_overview",
+        "theme_monthly_history",
+        "theme_subgenre_fit",
+        "representative_game_evidence",
+        "metric_definitions_data_quality",
+    )
+    _INVALID_STATE = "<invalid>"
+
+    def __init__(
+        self,
+        *,
+        successful_create_request_count: object,
+        completed_table_count: object,
+        current_table_key: object,
+        post_write_verification_started: object,
+    ) -> None:
+        safe_current_table_key = self._INVALID_STATE
+        if type(current_table_key) is str and current_table_key in self._CANONICAL_TABLE_KEYS:
+            safe_current_table_key = current_table_key
+
+        maximum_completed_table_count = (
+            self._CANONICAL_TABLE_KEYS.index(safe_current_table_key) + 1
+            if safe_current_table_key != self._INVALID_STATE
+            else None
+        )
+        safe_successful_create_request_count = _safe_partial_count(
+            successful_create_request_count
+        )
+        safe_completed_table_count = _safe_partial_count(
+            completed_table_count,
+            maximum=maximum_completed_table_count,
+        )
+        safe_post_write_verification_started: bool | str = self._INVALID_STATE
+        if type(post_write_verification_started) is bool:
+            safe_post_write_verification_started = post_write_verification_started
+
+        self.successful_create_request_count = safe_successful_create_request_count
+        self.completed_table_count = safe_completed_table_count
+        self.current_table_key = safe_current_table_key
+        self.post_write_verification_started = safe_post_write_verification_started
+        super().__init__(
+            "FEISHU-004 D3A1 field provisioning stopped after partial creation; "
+            "rerun dry-run before any later apply; "
+            "successful_create_request_count="
+            f"{safe_successful_create_request_count}; "
+            "completed_table_count="
+            f"{safe_completed_table_count}; "
+            f"current_table_key={safe_current_table_key}; "
+            "post_write_verification_started="
+            f"{_safe_bool_or_invalid(safe_post_write_verification_started)}"
+        )
+
+
+class FeishuV2FieldProvisioningVerificationError(FeishuSchemaVerificationError):
+    """Raised when a D3A1 create response or final reread is not safe."""
+
+    _ALLOWED_STAGES = frozenset({"create_response", "final_reread", "final_schema"})
+
+    def __init__(
+        self,
+        *,
+        stage: str,
+        final_missing_field_count: int | None = None,
+        final_incompatible_field_count: int | None = None,
+    ) -> None:
+        safe_stage = stage if stage in self._ALLOWED_STAGES else "final_reread"
+        self.stage = safe_stage
+        self.final_missing_field_count = _safe_error_count(final_missing_field_count)
+        self.final_incompatible_field_count = _safe_error_count(
+            final_incompatible_field_count
+        )
+        details = ""
+        if (
+            self.final_missing_field_count is not None
+            and self.final_incompatible_field_count is not None
+        ):
+            details = (
+                f"; final_missing_field_count={self.final_missing_field_count}; "
+                "final_incompatible_field_count="
+                f"{self.final_incompatible_field_count}"
+            )
+        super().__init__(
+            "FEISHU-004 D3A1 field provisioning verification failed; "
+            f"stage={safe_stage}{details}"
+        )
+
+
+def _safe_error_count(value: int | None) -> int | str | None:
+    if value is None:
+        return None
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        return value
+    return "<invalid>"
+
+
+def _safe_partial_count(value: object, *, maximum: int | None = None) -> int | str:
+    if type(value) is int and value >= 0 and (maximum is None or value <= maximum):
+        return value
+    return "<invalid>"
+
+
+def _safe_bool_or_invalid(value: bool | str) -> str:
+    if type(value) is bool:
+        return str(value).lower()
+    return "<invalid>"

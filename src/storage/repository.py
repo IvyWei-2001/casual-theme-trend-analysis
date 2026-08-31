@@ -116,6 +116,7 @@ from .schema import (
     THEME_SEASONALITY_PROFILES_TABLE,
     THEME_TREND_SCORES_COLUMNS,
     THEME_TREND_SCORES_TABLE,
+    _get_newest_schema_version,
     initialize_schema,
     verify_read_only_schema,
 )
@@ -477,6 +478,13 @@ class DuckDBRepository:
         connection = self._require_open_connection()
         verify_read_only_schema(connection)
         self._schema_initialized = True
+
+    def get_schema_version(self) -> int:
+        """Read the newest stored migration version without changing the database."""
+
+        self._require_connection_mode("read-only")
+        connection = self._require_open_connection()
+        return _get_newest_schema_version(connection)
 
     def replace_market_snapshot_period(
         self,

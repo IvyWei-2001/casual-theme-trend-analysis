@@ -2,6 +2,124 @@
 
 ## Unreleased
 
+- FEISHU-004 D4D records the accepted production delivery and readable Primary
+  Text migration. DuckDB remains the analytical source of truth and Feishu the
+  presentation/collaboration layer. The five live canonical tables contain
+  `theme_decision_overview=59`, `theme_monthly_history=2,153`,
+  `theme_subgenre_fit=743`, `representative_game_evidence=21,528`, and
+  `metric_definitions_data_quality=176` managed records, totaling 24,659; the
+  current live state has 0 unmanaged blank and 0 unmanaged nonblank records,
+  with no delete support. Twenty-five unmanaged blank records were
+  observed at the D3B2 record-Apply acceptance boundary; the later D4C
+  pre-migration live read reported 0, and no FEISHU-004 workflow reported a
+  delete operation.
+- D3A2 production field provisioning was accepted on 2026-08-25 with 186
+  non-primary business fields created, 191 physical live fields, 186 compatible
+  fields, 0 missing/incompatible fields, 0 record operations, and unchanged
+  DuckDB/Parquet. D3B2 real production Apply created 24,659 managed records in
+  249 record-write requests; final Create/Update/Unchanged was 0/0/24,659,
+  stale/duplicate/blocked/delete counts were all 0, the DuckDB SHA was
+  unchanged, no WAL remained, and the worktree was clean.
+- D4C uses `FEISHU004_PRIMARY_DISPLAY_V1` while preserving `FEISHU004_V1` and
+  `ctta:v2:<canonical_table_key>:<64-character lowercase SHA-256>`. The
+  dynamically detected Primary Text field is named `记录名称` and stores the
+  deterministic readable record name; the normal non-primary `technical_key`
+  field stores the full managed key. Five normal `technical_key` fields were
+  created and 24,659 existing records were updated in place. The current layout
+  is 191 logical fields plus five additional physical storage fields, or 196
+  physical fields across the five tables. Five Chinese role views and four
+  business dashboards are present; `technical_key` is visible in default Grid
+  maintenance views and hidden from accepted non-Grid role and dashboard table
+  views.
+- After the Primary Text rename to `记录名称`, the migration no-op Dry-run and
+  normal `sync-feishu-v2 --dry-run` both exited 0. Both reported no planned
+  writes, 24,659 unchanged managed records, 0 deletes, and passed safety gates;
+  the migration check found 5 compatible `technical_key` fields and 0 legacy,
+  drift, or pending-title records. Final dashboard readability refinement and
+  the monthly group/notification card remain pending, AUTOMATION-001 remains
+  paused, and FEISHU-004 is not the completed 8/9 milestone. Formal merged
+  milestones remain 7/9 and practical implementation progress is approximately
+  99%.
+- D4C1A integrated code validation recorded 1,020 passed tests, 3 warnings,
+  exit 0; Ruff, mypy, compileall, migration CLI help, normal sync CLI help,
+  and diff-check all exited 0. No real Feishu operation occurred during
+  development validation; production operations and read-only acceptance
+  happened later in ordinary Windows PowerShell. The full test suite was not
+  rerun for this documentation-only task.
+- Earlier FEISHU-004 phase notes in the repository describe their historical
+  boundaries; the accepted D3B2/D4C state above supersedes any pending-state
+  wording from those boundaries.
+- Hardened the FEISHU-004 Phase D2A local read-only preflight contract.
+  Public request, table-result, and aggregate-result validators now reject
+  forged or inconsistent states with value-free errors and representations;
+  incompatible schemas expose the stable `incompatible_existing_fields`
+  blocker while missing-only schemas remain safe for later provisioning.  The
+  CLI prints sanitized blocker/count state and exits non-zero only for an
+  incompatible-schema blocker.  Focused mock and existing Feishu regressions
+  pass.  Live five-table read-only acceptance is blocked by missing
+  configuration; no real Feishu table has yet been inspected.  D2B/D3 remain
+  deferred and AUTOMATION-001 remains paused.
+- Added FEISHU-004 Phase D1 read-only stored-evidence loading and five-table
+  projection workflow.  The explicit scope/month request reuses completed
+  natural-month validation, supports a deterministic access-free plan-only
+  path, and loads only the eight history and five exact decision typed source
+  families through `DuckDBRepository` read-only readers.  It validates scope,
+  cadence, range, duplicate identities, matching history anchors, and exact
+  decision-month children before constructing one C1 source bundle and calling
+  the existing pure C1 builder and validator.  Results expose sanitized
+  source/table counts and verification state only.  D1 performs no
+  configuration, Feishu/network, metadata, recalculation, payload,
+  reconciliation, DuckDB/Parquet/schema/file write, or live record operation;
+  the next step is explicitly authorized live Feishu field/record preflight,
+  and AUTOMATION-001 remains paused.
+- Added FEISHU-004 Phase C2 pure five-table existing-record normalization and
+  reconciliation planning.  Immutable snapshots classify blank and nonblank
+  unmanaged rows separately from exact current-table `ctta:v2` managed rows,
+  reuse FEISHU-003 Text/Number/date/date-time/checkbox normalization and
+  numeric-string compatibility, and produce deterministic create, update, and
+  unchanged actions with explicit `None` clearing and no technical-key update.
+  Duplicate managed keys and stale managed records block the exact
+  `fail_before_write` safety gate; unmanaged rows are preserved and no delete
+  action exists.  The Phase C2 boundary performs no payload, network,
+  configuration, live record read/write, field creation, DuckDB, Parquet,
+  view, dashboard, card, deletion, or automation operation.  Live
+  field/record preflight and explicitly authorized synchronization remain next;
+  AUTOMATION-001 remains paused.
+- Added FEISHU-004 Phase C1 pure five-table business-record projection from an
+  immutable typed source bundle.  The projection is registry/schema-plan driven,
+  preserves NULL/zero/false semantics, emits deterministic `ctta:v2` managed
+  keys and compact JSON text, preserves the Theme Monthly History anchor, and
+  emits 32 metric-definition rows plus four quality rows per monthly total.
+  Phase C1 performs no configuration, environment/YAML/`.env`, network, live
+  Feishu record or payload, reconciliation, DuckDB, or Parquet operation;
+  Phase C2 now provides the separate pure reconciliation boundary and
+  AUTOMATION-001 remains paused.
+- Added FEISHU-004 Phase A contract version `FEISHU004_V1`: five canonical
+  presentation tables, four manual/deferred dashboard contracts, five role
+  views, one reference-only monthly notification-card contract, future
+  multi-table configuration names, and an immutable API-support matrix. Phase
+  A freezes the delivery contract only; no live Feishu operation, HTTP request,
+  storage change, automation, or workflow is implemented. The supplied
+  daily-newgames-fetcher is a reference implementation for delivery patterns
+  only. DECISION-001 is marked completed and real-environment accepted, and
+  AUTOMATION-001 remains paused.
+- Completed FEISHU-004 Phase A acceptance and added Phase B's typed V2 runtime
+  configuration boundary and pure immutable five-table schema plan.  The plan
+  preserves one existing primary Text binding per table, excludes logical
+  `technical_key` from non-primary creation metadata, maps all 186 non-primary
+  fields through the verified FEISHU-002 types and formatters, and reports
+  deterministic sanitized aggregates with zero unsupported schema fields.
+  `python -m src plan-feishu-v2 --plan-only` does not load configuration or
+  credentials and performs no network, DuckDB, Parquet, or file operation.
+  Views, dashboards, option colors, cards, synchronization, deletion, and
+  automation remain unimplemented or deferred; AUTOMATION-001 remains paused.
+- Hardened the FEISHU-004 Phase B local boundary without adding live delivery:
+  public configuration errors are sanitized, physical table targets are
+  pairwise distinct, explicit role-view nulls and encoded-token URLs are
+  rejected, V2 validation is deferred until the dedicated builder, and the
+  schema plan now derives capability coverage, exact Phase A statuses, identity
+  specs, stale policy, and sanitized per-table reporting from the Phase A
+  registry.
 - DECISION-001 trailing dimension and representative evidence now accepts
   structurally valid pre-target rows for historical-only themes without
   expanding the target decision population. Target-month orphan themes,
