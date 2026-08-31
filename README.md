@@ -6,10 +6,11 @@ The completed technical MVP now supports typed Sensor Tower market and
 metadata boundaries, DuckDB/Parquet persistence, manual monthly collection and
 backfill, monthly Game Theme aggregation, a deterministic six-month score, and
 Feishu schema inspection and trend synchronization. FEISHU-004 now also has
-accepted five-table V2 projection, reconciliation planning, D3A2 real
-production field provisioning, and a locally implemented and code-reviewed
-D3B1 read-only record Dry-run; real record Dry-run execution, Record Apply,
-and presentation configuration remain later scope. The current score is
+accepted five-table V2 projection, D3A2 field provisioning, D3B2 real production
+business-record synchronization, D4C readable Primary Text migration, and
+post-rename no-op verification. Five role views and four business dashboards
+are present; final dashboard business-readability refinement and the monthly
+group/notification card remain pending. The current score is
 interpreted as **6M Momentum** because six months is short-term momentum only;
 it is not Market Size, an investment recommendation, or a forecast.
 
@@ -30,26 +31,87 @@ rather than implying a fixed denominator.
 
 CONTRACT-002, HIST-002, AGG-002, MODEL-002, BACKTEST-001, MONETIZATION-001,
 and DECISION-001 are completed and real-environment accepted at their recorded
-boundaries. FEISHU-004 field provisioning reached real-environment acceptance
-through D3A2 on 2026-08-25 under `FEISHU004_V1`; D3B1 is locally implemented
-and code-reviewed, while real record Dry-run execution, Record Apply, role
-views, dashboards, and cards remain later scope.
-Automation is intentionally deferred until FEISHU-004 and cross-functional V2
-acceptance.
+boundaries. FEISHU-004 is accepted through D4C and the post-rename no-op checks,
+but it is not yet the completed 8/9 milestone. Formal merged milestones are
+7/9 and practical implementation progress is approximately 99%. The current
+focus is final dashboard business-readability refinement, monthly
+group/notification-card delivery, final documentation and PR acceptance;
+AUTOMATION-001 remains paused.
 
-### FEISHU-004 D3B1 local record Dry-run
+### FEISHU-004 accepted production delivery
 
-Run `python -m src sync-feishu-v2 --dry-run` with the explicit `--dry-run`
-flag. The command has no `--apply` option or hidden Apply path. It reuses C1,
-C2, D1, and D2A, authenticates once, fully checks all five schemas before
-record reconciliation, and performs field plus complete paginated table-level
-record GETs without a role-view filter. It preserves unmanaged blank and
-nonblank records, fails before write on duplicate or stale managed records,
-retains typed errors for invalid current-table V2 keys, and reports zero field,
-record, or delete writes. Development validation used synthetic typed data and
-MockTransport only; no real Feishu record Dry-run has been executed. Record
-Apply remains unimplemented, while the 25 default blank records remain
-unchanged.
+DuckDB remains the analytical source of truth and Feishu remains the
+presentation and collaboration layer. The five live canonical business tables
+contain these accepted managed-record populations:
+
+| Canonical table | Managed records |
+| --- | ---: |
+| `theme_decision_overview` | 59 |
+| `theme_monthly_history` | 2,153 |
+| `theme_subgenre_fit` | 743 |
+| `representative_game_evidence` | 21,528 |
+| `metric_definitions_data_quality` | 176 |
+| **Total** | **24,659** |
+
+The current live state is 24,659 managed records, 0 unmanaged blank records,
+and 0 unmanaged nonblank records. No delete support exists. Twenty-five
+unmanaged blank records were observed at the D3B2 record-Apply acceptance
+boundary; the later D4C pre-migration live read reported 0 unmanaged blank
+records, and no FEISHU-004 workflow reported a delete operation.
+
+D3A2 field provisioning was accepted on 2026-08-25: 186 non-primary business
+fields were created, the physical live field count ended at 191, final compatible
+business fields were 186, missing and incompatible fields were both 0, and
+record operations were 0. DuckDB and Parquet were not modified.
+
+D3B2 real production Apply created 24,659 managed records using 249
+record-write requests. Final `Create=0`, `Update=0`, `Unchanged=24,659`, stale
+managed records 0, duplicate managed keys 0, blocked tables 0, and delete
+operations 0 were reported. The DuckDB SHA was unchanged, no WAL remained, and
+the worktree remained clean.
+
+D4C uses migration/storage-layout version `FEISHU004_PRIMARY_DISPLAY_V1` while
+the analytical/business contract remains `FEISHU004_V1`. The managed-key format
+remains `ctta:v2:<canonical_table_key>:<64-character lowercase SHA-256>`. The
+unique live Primary Text field is dynamically detected and named `记录名称`; it
+stores a deterministic business-readable record name. The normal non-primary
+Text field `technical_key` stores the full managed key. No Primary-field
+switching API was used, and existing Record IDs were updated in place.
+
+The current layout has 191 logical FEISHU004_V1 fields, 186 normal business
+non-primary fields, five additional physical `technical_key` storage fields,
+and 196 physical fields across the five tables. The migration created 5 normal
+`technical_key` fields and updated 24,659 existing records in place using 249
+record-write requests; it created 0 business records and deleted 0 records.
+Final legacy managed count was 0, migrated managed count 24,659, copied-key/
+title-pending count 0, title drift 0, invalid 0, conflict 0, and duplicate
+managed-key count 0. Final planned field creates and record updates were both 0,
+final unchanged was 24,659, and the safety gate passed.
+
+After the Primary Text rename to `记录名称`, the migration no-op Dry-run and
+normal `sync-feishu-v2 --dry-run` both exited 0. The migration check reported
+5 Primary Text fields, 5 compatible `technical_key` fields, 0 missing fields,
+24,659 migrated and 0 legacy managed records, 0 title drift, 0 planned field
+creates, 0 planned record updates, 24,659 unchanged, 0 field writes, 0 record
+writes, and 0 deletes. The normal sync check reported desired/current/managed
+counts of 24,659, `Create=0`, `Update=0`, `Unchanged=24,659`, unmanaged
+blank/nonblank 0/0, invalid/stale/duplicate/blocked 0, field writes 0, record
+writes 0, deletes 0, and a passed safety gate.
+
+Five Chinese business role views are configured and four business dashboards are
+present. `technical_key` remains visible in the five default Grid maintenance
+views and is hidden from all accepted non-Grid role views and dashboard table
+views. Final dashboard business-readability refinement and the monthly
+group/notification card remain pending; AUTOMATION-001 remains paused.
+
+### FEISHU-004 validation history
+
+D4C1A integrated code validation recorded `python -m pytest -q`: 1,020 passed,
+3 warnings, exit 0; Ruff, mypy, compileall, migration CLI help, normal sync CLI
+help, and diff-check all exited 0. No real Feishu operation occurred during
+development validation; real production operations and read-only acceptance
+happened later in ordinary Windows PowerShell. The full test suite was not
+rerun for this documentation-only task.
 
 ## Requirements
 
@@ -587,10 +649,10 @@ tables as deterministic ZSTD Parquet. `--skip-export` commits and verifies
 DuckDB but writes no decision Parquet and reports `parquet_export=skipped`.
 Development validation uses synthetic models, fake repositories, temporary
 DuckDB, and temporary export directories only. DECISION-001 is real-environment
-accepted at the recorded project boundary; FEISHU-004 D3A2 field provisioning
-is real-environment accepted and D3B1 is locally implemented and code-reviewed,
-while real record Dry-run execution, Record Apply, and AUTOMATION-001 remain
-unimplemented or paused.
+accepted at the recorded project boundary; FEISHU-004 D3A2 field provisioning,
+D3B2 business-record synchronization, D4C readable Primary Text migration, and
+the post-rename no-op checks are accepted. Final dashboard readability, the
+monthly group/notification card, and AUTOMATION-001 remain pending or paused.
 Observable Revenue (USD) means incomplete third-party-platform observable
 Revenue, not actual total revenue; it excludes complete IAA advertising
 revenue, and proxy labels are candidates rather than verified monetization

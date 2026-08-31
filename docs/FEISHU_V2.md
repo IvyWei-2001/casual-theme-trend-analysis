@@ -5,11 +5,14 @@ Contract version: `FEISHU004_V1`
 Status: Phase A contract freeze accepted and complete; Phase B typed runtime
 configuration and pure schema planning are accepted and complete; Phase C1
 projection, Phase C2 existing-record reconciliation planning, Phase D1
-stored-evidence loading, Phase D2A live read-only acceptance, and Phase D3A2
-real production field provisioning are accepted at the recorded boundary.
-Phase D3B1 local read-only record synchronization Dry-run is implemented and
-code-reviewed, but no real record Dry-run has been executed. Record Apply,
-role views, dashboards, and cards remain unimplemented or unapplied.
+stored-evidence loading, Phase D2A live read-only acceptance, Phase D3A2
+real production field provisioning, Phase D3B2 real production business-record
+synchronization, and Phase D4C readable Primary Text migration are accepted at
+their recorded boundaries. Post-rename migration and normal synchronization
+no-op checks also passed. Five Chinese business role views and four business
+dashboards are present. Final dashboard business-readability refinement and the
+monthly group/notification card remain pending; record deletion is unsupported
+and AUTOMATION-001 remains paused.
 This document and
 `src/feishu/business_contract.py` are the authoritative delivery contract.
 The registry, schema plan, projection, reconciliation plan, and D2A result are
@@ -55,16 +58,18 @@ metadata, access DuckDB or Parquet, or make any HTTP request.
 ## 2. Common table contract
 
 Every target business table must already have exactly one primary Text field,
-created by Feishu.  The Phase A logical field `technical_key` binds that
-existing primary field; it is not a normal non-primary field.  The live field
-name and field ID are discovered only by a later field-list preflight and are
-never hard-coded by FEISHU-004.  Phase B reports one required existing-primary
-binding per table and excludes `technical_key` from every non-primary create
-set.  The primary field is never renamed, updated, deleted, or created by this
-issue; a future preflight fails before any write when the primary is missing or
-duplicated.  The registry rejects duplicate field names, duplicate display orders,
-missing source definitions, missing `NULL` semantics, and source tables outside
-its explicit accepted set.
+created by Feishu.  The frozen `FEISHU004_V1` logical contract identifies each
+record through `technical_key`; its original binding to the existing primary
+field is a historical provisioning boundary.  D4C preserves that logical
+contract while using the existing Primary Text field for a readable title and a
+normal non-primary `technical_key` field for the full managed key.  The live
+field name and field ID are discovered dynamically and are never hard-coded by
+FEISHU-004.  Phase B reports one required existing-primary binding per table
+and excludes the logical `technical_key` from its original non-primary create
+set.  The primary field is never created or switched through an API; D4C
+updates existing records in place.  The registry rejects duplicate field names,
+duplicate display orders, missing source definitions, missing `NULL` semantics,
+and source tables outside its explicit accepted set.
 
 For every field, the registry records the Feishu logical type, source typed
 table, exact stored typed field or explicit presentation-only derivation,
@@ -419,11 +424,13 @@ payloads.
 | --- | --- |
 | Already verified in the current repository | tenant-token authentication; paginated field listing; paginated table-level record listing; field creation for current verified types; batch record creation; batch record update |
 | Observed delivery pattern but not yet accepted here | interactive message sending; multiple chat recipients; multi-select record values; hyperlink record values; field-option color updates |
-| Manual or deferred until a verified contract exists | view creation; dashboard creation; dashboard component creation; automated color updates; record deletion; stale-record deletion |
+| Manual configuration or API-deferred | view creation; dashboard creation; dashboard component creation; automated color updates; record deletion; stale-record deletion |
 
 The current typed, secret-safe Feishu client and deterministic reconciliation
-contracts remain authoritative.  No deferred capability is represented as an
-implemented Phase A operation.
+contracts remain authoritative.  This matrix describes API support and does not
+state that the accepted manual role-view or dashboard configuration is absent;
+the current presentation state is recorded in the D3B2/D4C section below. No
+deferred capability is represented as an implemented Phase A operation.
 
 ## 9. Reference-pattern boundary and Phase A status
 
@@ -471,14 +478,17 @@ database, network, credential, or configuration access.  The only Phase B CLI
 operation is `python -m src plan-feishu-v2 --plan-only`; without the flag, live
 V2 operations fail with a sanitized not-implemented message.
 
-Role views and dashboards remain manual/deferred.  Field-option colors,
-multi-select values, hyperlinks, interactive cards, record deletion, stale
-record deletion, synchronization, and automation remain unimplemented with
-stable deferred capability codes.  No live Feishu request occurs in Phase B;
-existing FEISHU-001 through FEISHU-003 behavior and this contract remain
-unchanged.  The stable Phase B capability codes are `role_views`, `dashboards`,
-`interactive_cards`, `field_option_colors`, `multi_select_values`,
-`hyperlink_values`, `record_deletion`, and `stale_record_deletion`.
+The Phase B capability statements above describe the Phase B boundary: role
+views and dashboards were manual/deferred there, and field-option colors,
+multi-select values, hyperlinks, interactive cards, synchronization, and
+automation were outside that phase.  The accepted D3B2/D4C production and
+presentation state is recorded below.  Record deletion and stale-record
+deletion remain unsupported with stable deferred capability codes.  No live
+Feishu request occurs in Phase B; existing FEISHU-001 through FEISHU-003
+behavior and this contract remain unchanged.  The stable Phase B capability
+codes are `role_views`, `dashboards`, `interactive_cards`,
+`field_option_colors`, `multi_select_values`, `hyperlink_values`,
+`record_deletion`, and `stale_record_deletion`.
 AUTOMATION-001 remains paused.
 
 ## FEISHU-004 Phase C1 pure business-record projection
@@ -648,9 +658,9 @@ output contains only canonical table keys, field/schema counts, primary and
 readiness states, record/page counts, primary-value presence counts, and
 sanitized blocker/provisioning state including `write_operations=0`.  Phase
 D3A1 may perform only the separate local/mock field-provisioning workflow
-described below.  The D3B1 local record Dry-run is described below; live record
-execution and Record Apply remain unimplemented, while views, dashboards,
-cards, deletion, and AUTOMATION-001 remain paused or deferred.
+described below.  The D3B2 and D4C accepted production delivery is described
+below; Phase D2A itself remained read-only, while deletion and the monthly card
+remain deferred and AUTOMATION-001 remains paused.
 
 ## FEISHU-004 Phase D3A1 local five-table field provisioning
 
@@ -688,33 +698,97 @@ reported `write_operations=186` and `record_operations=0`. The post-apply
 read-only dry-run reported `create_operations=0`, `record_operations=0`, and
 exit code `0`.
 
-The logical `technical_key` continued to bind the existing Primary Text field
-in each table and was not created as a normal field. The 25 existing Feishu
-default blank records were not deleted or modified. Field provisioning did not
-modify DuckDB or Parquet, and the local worktree was clean after Apply and
-verification. The D3B1 read-only record Dry-run is locally implemented and
-code-reviewed, but no real Feishu record Dry-run was part of this acceptance.
-Group cards and actual role-view configuration remain pending. No Sensor Tower
-request or business-record synchronization was part of the D3A2 acceptance,
-and no DuckDB or Parquet write occurred. This records execution status only and
-does not change the `FEISHU004_V1` field contract.
+At the historical D3A2 boundary, the logical `technical_key` continued to bind
+the existing Primary Text field in each table and was not created as a normal
+field. Field provisioning did not modify DuckDB or Parquet, and the local
+worktree was clean after Apply and verification. No business-record
+synchronization was part of the D3A2 acceptance; the subsequent D3B2 and D4C
+production acceptance is recorded below. This records execution status only
+and does not change the `FEISHU004_V1` field contract.
 
-## FEISHU-004 Phase D3B1 local read-only record Dry-run
+## FEISHU-004 Phase D3B2 real production business-record synchronization acceptance
 
-The explicit command is `python -m src sync-feishu-v2 --dry-run`; `--dry-run`
-is required and the command has no `--apply` option or hidden Apply path. It
-reuses C1, C2, D1, and D2A, authenticates once, fully checks all five schemas
-before record reconciliation, and performs field plus complete paginated
-table-level record GETs without applying a role-view filter. It preserves
-unmanaged blank and nonblank records. Duplicate or stale managed records fail
-before write, invalid current-table V2 keys retain typed-error behavior, and
-the workflow reports zero field writes, record writes, and deletes.
+The real production Apply completed successfully for the five canonical
+`FEISHU004_V1` business tables. It created 24,659 managed records using 249
+record-write requests. Final reconciliation reported `Create=0`, `Update=0`,
+`Unchanged=24,659`, stale managed records 0, duplicate managed keys 0, blocked
+tables 0, and delete operations 0. The DuckDB SHA remained unchanged, no WAL
+remained, and the worktree remained clean.
 
-Development validation uses synthetic typed data and MockTransport only; no
-real Feishu record Dry-run has been executed. FEISHU-004 Record Apply remains
-unimplemented and requires separate authorization. The 25 default blank
-records remain unchanged. Role views and group cards remain pending, and
-AUTOMATION-001 remains paused. FEISHU-004 is not yet a completed 8/9 milestone.
+The accepted managed-record populations are 59 for
+`theme_decision_overview`, 2,153 for `theme_monthly_history`, 743 for
+`theme_subgenre_fit`, 21,528 for `representative_game_evidence`, and 176 for
+`metric_definitions_data_quality`, totaling 24,659. The current live state has
+0 unmanaged blank records and 0 unmanaged nonblank records. Twenty-five
+unmanaged blank records were observed at the D3B2 record-Apply acceptance
+boundary; the later D4C pre-migration live read reported 0 unmanaged blank
+records. No FEISHU-004 workflow reported a delete operation, and no delete
+support exists.
+
+## FEISHU-004 Phase D4C readable Primary Text migration acceptance
+
+Migration/storage-layout version is `FEISHU004_PRIMARY_DISPLAY_V1`; the
+analytical/business contract remains `FEISHU004_V1`. The managed-key format
+remains `ctta:v2:<canonical_table_key>:<64-character lowercase SHA-256>`.
+The unique live Primary Text field is dynamically detected, is named `记录名称`,
+and stores a deterministic business-readable record name. The normal
+non-primary Text field `technical_key` stores the full managed key. No
+Primary-field switching API was used; existing Record IDs were updated in
+place.
+
+The current physical layout has 191 FEISHU004_V1 logical fields, 186 normal
+business non-primary fields from the frozen contract, five additional physical
+`technical_key` storage fields, and 196 physical fields across the five tables.
+The migration production Apply created 5 normal `technical_key` fields and
+updated 24,659 existing records in place using 249 record-write requests. It
+created 0 business records and deleted 0 records. Final legacy managed count
+was 0, migrated managed count was 24,659, copied-key/title-pending count was 0,
+title drift was 0, invalid was 0, conflict was 0, and duplicate managed-key
+count was 0. Final planned field creates and record updates were both 0, final
+unchanged was 24,659, and the safety gate passed.
+
+### Post-migration and post-rename no-op acceptance
+
+Both real read-only checks completed successfully after the Primary Text field
+was renamed to `记录名称`. The migration no-op Dry-run exited 0 with 5 Primary
+Text fields, 5 compatible `technical_key` fields, 0 missing fields, 24,659
+migrated managed records, 0 legacy managed records, 0 title drift, 0 planned
+field creates, 0 planned record updates, 24,659 unchanged, 0 field writes, 0
+record writes, 0 deletes, and a passed safety gate.
+
+The normal `sync-feishu-v2 --dry-run` exited 0 with desired/current/managed
+counts of 24,659, `Create=0`, `Update=0`, `Unchanged=24,659`, unmanaged
+blank/nonblank counts of 0/0, invalid keys 0, stale managed records 0,
+duplicate managed keys 0, blocked tables 0, field writes 0, record writes 0,
+deletes 0, and a passed safety gate.
+
+### Feishu presentation state and remaining scope
+
+Five Chinese business role views are configured and four business dashboards
+are present. The five Primary Text fields are named `记录名称`.
+`technical_key` remains visible in the five default Grid maintenance views and
+is hidden from all accepted non-Grid role views and dashboard table views. The
+accepted exported Base snapshot contained 196 physical fields and 24,659
+records.
+
+Final dashboard business-readability refinement remains pending, as does the
+monthly group/notification card. AUTOMATION-001 remains paused. FEISHU-004 is
+not yet the completed 8/9 milestone; formal merged milestones remain 7/9 and
+practical implementation progress is approximately 99%. Final PR acceptance
+and merge remain.
+
+### D4C1A validation history
+
+D4C1A integrated code validation recorded `python -m pytest -q`: 1,020 passed,
+3 warnings, exit 0; Ruff exit 0; mypy exit 0; compileall exit 0; migration CLI
+help exit 0; normal sync CLI help exit 0; and diff-check exit 0. No real Feishu
+operation occurred during development validation. Real production operations
+and read-only acceptance happened later in ordinary Windows PowerShell. The
+full test suite was not rerun for this documentation-only task.
+
+Local fact verification recorded an unchanged DuckDB SHA, no WAL, and a clean
+final worktree. A temporary untracked local artifact was kept outside the
+repository and is not part of this documentation.
 
 ## 10. FEISHU-004 Phase A acceptance-correction freeze
 
